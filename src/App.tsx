@@ -1119,11 +1119,11 @@ export default function App() {
       />
 
       {/* Subtle System Context Indicator (Top-Left, Unobtrusive, Zero Pills) */}
-      <div className="fixed top-[70px] left-5 z-15 pointer-events-none max-w-xs">
-        <div className="text-[11px] font-mono-data text-slate-400">
+      <div className="fixed top-[62px] left-3 sm:top-[70px] sm:left-5 z-15 pointer-events-none max-w-[210px] sm:max-w-xs">
+        <div className="text-[10px] sm:text-[11px] font-mono-data text-slate-400 truncate">
           {currentSystem.constellation} · {currentSystem.distanceFromEarth}
         </div>
-        <h1 className="font-display text-lg sm:text-xl font-semibold text-slate-100 leading-tight mt-0.5">
+        <h1 className="font-display text-base sm:text-xl font-semibold text-slate-100 leading-tight mt-0.5 truncate">
           {currentSystem.name}
         </h1>
         {isRecording && (

@@ -704,9 +704,19 @@ export function retimeChapterToWordTimestamps(
   };
 }
 
+function sanitizeChapterAssetSlug(chapterId: string): string {
+  return chapterId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
 /**
- * Calls our Express server's Gemini 3.8 Flash Lite TTS + /transcribe word-alignment endpoint
- * to synthesize studio-quality narration and exact word-level timestamps for a chapter.
+ * Loads the latest saved static TTS audio + word timestamps for a chapter if the script,
+ * voice, and language still match; otherwise calls `/api/tts/chapter` to generate fresh
+ * Gemini 3.8 Flash Lite TTS + word-level timestamps and overwrite the chapter's saved files.
  */
 export async function synthesizeChapterGeminiTts(
   chapter: Chapter,
@@ -720,22 +730,73 @@ export async function synthesizeChapterGeminiTts(
     .map((s) => (s.spokenScript || s.narrative).trim())
     .filter(Boolean)
     .join(' ');
+  const voiceName = options?.voiceName ?? 'Charon';
+  const language = options?.language ?? 'en-US';
+  const forceRegenerate = options?.forceRegenerate === true;
+  const chapterSlug = sanitizeChapterAssetSlug(chapter.id);
 
+  // 1. Static-first check: every browser/deployment immediately shares the exact same saved
+  // latest take as long as the chapter script, voice, and language have not changed.
+  if (!forceRegenerate && chapterSlug) {
+    try {
+      const metaRes = await fetch(`/assets/tts/${chapterSlug}.json?t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (metaRes.ok) {
+        const saved = (await metaRes.json()) as {
+          script?: string;
+          voiceName?: string;
+          language?: string;
+          durationSec?: number;
+          words?: WordTimestamp[];
+          model?: string;
+          alignmentSource?: 'hf-transcribe' | 'none';
+          alignmentWarning?: string;
+          updatedAt?: number;
+          audioUrl?: string;
+        };
+        if (
+          saved.script === fullScript &&
+          saved.voiceName === voiceName &&
+          saved.language === language &&
+          Array.isArray(saved.words) &&
+          saved.words.length > 0
+        ) {
+          const ver = saved.updatedAt ? `?v=${saved.updatedAt}` : '';
+          return {
+            audioUrl: saved.audioUrl || `/assets/tts/${chapterSlug}.wav${ver}`,
+            durationSec: Number(saved.durationSec) || 0,
+            words: saved.words,
+            voiceName: saved.voiceName || voiceName,
+            model: saved.model || 'gemini-3.8-flash-lite-tts',
+            alignmentSource: saved.alignmentSource ?? 'hf-transcribe',
+            alignmentWarning: saved.alignmentWarning,
+            cached: true,
+          };
+        }
+      }
+    } catch {
+      // Static asset not saved yet — continue to server synthesis endpoint
+    }
+  }
+
+  // 2. Script changed, first generation, or user clicked Regenerate -> synthesize & overwrite saved files
   const response = await fetch('/api/tts/chapter', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       chapterId: chapter.id,
       script: fullScript,
-      voiceName: options?.voiceName ?? 'Charon',
-      language: options?.language ?? 'en-US',
-      forceRegenerate: options?.forceRegenerate === true,
+      voiceName,
+      language,
+      forceRegenerate,
     }),
   });
 
   const data = (await response.json()) as {
     ok?: boolean;
     error?: string;
+    audioUrl?: string;
     audioBase64?: string;
     mimeType?: string;
     durationSec?: number;
@@ -747,24 +808,27 @@ export async function synthesizeChapterGeminiTts(
     cached?: boolean;
   };
 
-  if (!response.ok || !data.ok || !data.audioBase64) {
+  if (!response.ok || !data.ok || (!data.audioUrl && !data.audioBase64)) {
     throw new Error(data.error || `Gemini TTS failed with HTTP ${response.status}.`);
   }
 
-  // Decode base64 WAV to an efficient Object URL for HTMLAudioElement + Web Audio capture
-  const binaryStr = atob(data.audioBase64);
-  const bytes = new Uint8Array(binaryStr.length);
-  for (let i = 0; i < binaryStr.length; i++) {
-    bytes[i] = binaryStr.charCodeAt(i);
+  let audioUrl = data.audioUrl || '';
+  if (!audioUrl && data.audioBase64) {
+    // Fallback for read-only environments: decode base64 WAV to an Object URL
+    const binaryStr = atob(data.audioBase64);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
+    audioUrl = URL.createObjectURL(blob);
   }
-  const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
-  const audioUrl = URL.createObjectURL(blob);
 
   return {
     audioUrl,
     durationSec: Number(data.durationSec) || 0,
     words: Array.isArray(data.words) ? data.words : [],
-    voiceName: data.voiceName || 'Charon',
+    voiceName: data.voiceName || voiceName,
     model: data.model || 'gemini-3.8-flash-lite-tts',
     alignmentSource: data.alignmentSource ?? 'none',
     alignmentWarning: data.alignmentWarning,

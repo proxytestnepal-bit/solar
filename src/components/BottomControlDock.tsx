@@ -75,7 +75,7 @@ const DETAIL_MODE_OPTIONS: {
     id: 'relevant',
     label: 'Relevant',
     description:
-      'Full detail on the active planet and its moons; other planets use lightweight path markers.',
+      'Full detail on the active planet, its moons, and immediate orbital neighbors; distant planets use lightweight path markers.',
   },
   {
     id: 'focus',
@@ -172,7 +172,7 @@ export function BottomControlDock({
     <div
       className={`fixed bottom-3 z-20 flex flex-col items-center pointer-events-none transition-all duration-200 ${
         factSheetOpen
-          ? 'left-1/2 -translate-x-1/2 lg:left-[calc(50%-205px)] w-[min(940px,96vw)] lg:w-auto lg:max-w-[calc(100vw-440px)]'
+          ? 'left-1/2 -translate-x-1/2 md:left-[calc(50%-180px)] lg:left-[calc(50%-205px)] w-[min(940px,96vw)] md:w-[calc(100vw-384px)] lg:w-auto lg:max-w-[calc(100vw-440px)]'
           : 'left-1/2 -translate-x-1/2 w-[min(1160px,96vw)] lg:w-auto lg:max-w-[96vw]'
       }`}
     >
@@ -243,6 +243,66 @@ export function BottomControlDock({
               <p className="text-[11px] text-slate-400 leading-relaxed mt-2">
                 {activeModeMeta.description}
               </p>
+            </div>
+
+            {/* Mobile-Only Quick Scene Display Toggles (< sm) */}
+            <div className="sm:hidden border-t border-slate-800/80 pt-2.5">
+              <div className="text-[11px] font-medium text-slate-300 mb-1.5">
+                Scene Overlays
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeDisplayOptions({
+                      ...displayOptions,
+                      showOrbits: !displayOptions.showOrbits,
+                    })
+                  }
+                  aria-pressed={displayOptions.showOrbits}
+                  className={`py-1.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                    displayOptions.showOrbits
+                      ? 'bg-[#162036] border-amber-400/60 text-amber-300'
+                      : 'bg-[#080d18] border-slate-800 text-slate-400'
+                  }`}
+                >
+                  Orbits
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeDisplayOptions({
+                      ...displayOptions,
+                      showLabels: !displayOptions.showLabels,
+                    })
+                  }
+                  aria-pressed={displayOptions.showLabels}
+                  className={`py-1.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                    displayOptions.showLabels
+                      ? 'bg-[#162036] border-amber-400/60 text-amber-300'
+                      : 'bg-[#080d18] border-slate-800 text-slate-400'
+                  }`}
+                >
+                  Labels
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeDisplayOptions({
+                      ...displayOptions,
+                      showMoonsAndSatellites: !displayOptions.showMoonsAndSatellites,
+                    })
+                  }
+                  aria-pressed={displayOptions.showMoonsAndSatellites}
+                  className={`py-1.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                    displayOptions.showMoonsAndSatellites
+                      ? 'bg-[#162036] border-amber-400/60 text-amber-300'
+                      : 'bg-[#080d18] border-slate-800 text-slate-400'
+                  }`}
+                >
+                  Moons
+                </button>
+              </div>
             </div>
 
             {/* One-by-One Per-Planet Detail Toggles */}
@@ -339,8 +399,8 @@ export function BottomControlDock({
       {!collapsed && (
         <section
           aria-label="Observatory simulation controls"
-          className={`pointer-events-auto w-full py-2 bg-[#0b111e]/95 border border-slate-700/70 rounded-lg shadow-2xl flex flex-wrap lg:flex-nowrap items-center justify-center ${
-            factSheetOpen ? 'px-2 gap-1.5' : 'px-3 gap-2 sm:gap-2.5'
+          className={`pointer-events-auto w-full py-2 bg-[#0b111e]/95 border border-slate-700/70 rounded-lg shadow-2xl flex flex-nowrap overflow-x-auto no-scrollbar items-center justify-start lg:justify-center ${
+            factSheetOpen ? 'px-2 gap-1.5' : 'px-2.5 sm:px-3 gap-2 sm:gap-2.5'
           }`}
         >
           {/* Star System Selector + Reset View */}
@@ -454,8 +514,8 @@ export function BottomControlDock({
           </div>
 
           {/* Display Toggles + Smart Detail Popover Trigger */}
-          <div className="hidden sm:flex items-center gap-1 shrink-0">
-            <Eye className="w-3.5 h-3.5 text-slate-500 shrink-0 mr-0.5" aria-hidden="true" />
+          <div className="flex items-center gap-1 shrink-0">
+            <Eye className="hidden sm:block w-3.5 h-3.5 text-slate-500 shrink-0 mr-0.5" aria-hidden="true" />
             <button
               type="button"
               onClick={() =>
@@ -465,7 +525,7 @@ export function BottomControlDock({
                 })
               }
               aria-pressed={displayOptions.showOrbits}
-              className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`hidden sm:inline-flex px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
                 displayOptions.showOrbits
                   ? 'bg-[#162036] border-slate-600 text-slate-100'
                   : 'bg-transparent border-slate-800 text-slate-500 hover:text-slate-300'
@@ -482,7 +542,7 @@ export function BottomControlDock({
                 })
               }
               aria-pressed={displayOptions.showLabels}
-              className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`hidden sm:inline-flex px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
                 displayOptions.showLabels
                   ? 'bg-[#162036] border-slate-600 text-slate-100'
                   : 'bg-transparent border-slate-800 text-slate-500 hover:text-slate-300'
@@ -499,7 +559,7 @@ export function BottomControlDock({
                 })
               }
               aria-pressed={displayOptions.showMoonsAndSatellites}
-              className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`hidden sm:inline-flex px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
                 displayOptions.showMoonsAndSatellites
                   ? 'bg-[#162036] border-slate-600 text-slate-100'
                   : 'bg-transparent border-slate-800 text-slate-500 hover:text-slate-300'
@@ -512,7 +572,7 @@ export function BottomControlDock({
               onClick={() => setDetailPanelOpen((o) => !o)}
               aria-expanded={detailPanelOpen}
               aria-label="Configure planet rendering detail"
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1.5 sm:py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
                 detailPanelOpen || overrideCount > 0
                   ? 'bg-amber-400/15 border-amber-400/60 text-amber-300'
                   : 'bg-[#162036] border-slate-600 text-slate-100 hover:border-amber-400/50'

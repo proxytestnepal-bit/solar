@@ -111,6 +111,29 @@ export function computeApsidesPositions(
 }
 
 /**
+ * Computes the local Y-axis spin increment for a mesh inside a parent `tiltGroup`
+ * tilted by `axialTiltDeg` around Z.
+ *
+ * `rotationSpeed` uses the ecliptic-north sign convention:
+ *   - positive = prograde (counter-clockwise when viewed from ecliptic north +Y)
+ *   - negative = retrograde (clockwise when viewed from ecliptic north +Y, e.g. Venus)
+ *
+ * When a body's IAU axial tilt exceeds 90° (Venus 177.36°, Uranus 97.77°, Pluto 122.53°),
+ * its local +Y axis already points into the southern hemisphere (`cos(tilt) < 0`).
+ * Multiplying by `hemisphereSign` avoids double-negation so retrograde planets genuinely
+ * spin backwards in world space rather than cancelling out into prograde spin.
+ */
+export function computeLocalSpinDelta(
+  rotationSpeed: number,
+  axialTiltDeg: number,
+  dt: number,
+): number {
+  const cosTilt = Math.cos((axialTiltDeg * Math.PI) / 180);
+  const hemisphereSign = cosTilt < 0 ? -1 : 1;
+  return dt * rotationSpeed * hemisphereSign;
+}
+
+/**
  * Computes a moon or satellite position relative to its parent body's world position.
  */
 export function computeSubOrbitPosition(
@@ -436,19 +459,50 @@ export function resolveBodyDetailLevels(
     relevantIds.add(focusedBody.id);
     const isSecondary =
       focusedBody.category === 'moon' || focusedBody.category === 'satellite';
+    let anchorPrimaryPlanet: CelestialBody | undefined;
+
     if (isSecondary && focusedBody.parentId && focusedBody.parentId !== primaryStarId) {
       relevantIds.add(focusedBody.parentId);
+      anchorPrimaryPlanet = bodies.find((b) => b.id === focusedBody.parentId);
       for (const b of bodies) {
         if (b.parentId === focusedBody.parentId) {
           relevantIds.add(b.id);
         }
       }
     } else {
+      if (
+        focusedBody.parentId === primaryStarId &&
+        (focusedBody.category === 'planet' || focusedBody.category === 'dwarf')
+      ) {
+        anchorPrimaryPlanet = focusedBody;
+      }
       for (const b of bodies) {
         if (b.parentId === focusedBody.id) {
           relevantIds.add(b.id);
         }
       }
+    }
+
+    // Always render immediate orbital neighbors (inner & outer planets) in full 3D detail
+    // whenever any planet (or one of its moons/satellites) is being discussed or focused.
+    const orderedPrimaryWorlds = bodies
+      .filter(
+        (b) =>
+          b.parentId === primaryStarId &&
+          (b.category === 'planet' || b.category === 'dwarf'),
+      )
+      .sort((a, b) => a.orbitRadius - b.orbitRadius);
+
+    if (anchorPrimaryPlanet) {
+      const idx = orderedPrimaryWorlds.findIndex((b) => b.id === anchorPrimaryPlanet!.id);
+      if (idx > 0) {
+        relevantIds.add(orderedPrimaryWorlds[idx - 1].id);
+      }
+      if (idx >= 0 && idx < orderedPrimaryWorlds.length - 1) {
+        relevantIds.add(orderedPrimaryWorlds[idx + 1].id);
+      }
+    } else if (focusedBody.id === primaryStarId && orderedPrimaryWorlds.length > 0) {
+      relevantIds.add(orderedPrimaryWorlds[0].id);
     }
   }
 

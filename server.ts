@@ -31,8 +31,11 @@ interface WordTimestamp {
   end: number;
 }
 
-interface CachedTtsResult {
-  audioBase64: string;
+interface SavedTtsMetadata {
+  chapterId: string;
+  cacheKey: string;
+  script: string;
+  language: string;
   mimeType: string;
   durationSec: number;
   words: WordTimestamp[];
@@ -40,10 +43,29 @@ interface CachedTtsResult {
   model: string;
   alignmentSource: 'hf-transcribe' | 'none';
   alignmentWarning?: string;
+  updatedAt: number;
+  audioUrl: string;
+}
+
+interface CachedTtsResult extends SavedTtsMetadata {
+  audioBase64?: string;
 }
 
 const memoryCache = new Map<string, CachedTtsResult>();
 const CACHE_DIR = path.resolve(__dirname, 'public/assets/tts');
+
+function sanitizeChapterSlug(rawChapterId: unknown, fallbackKey: string): string {
+  if (typeof rawChapterId === 'string') {
+    const cleaned = rawChapterId
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80);
+    if (cleaned.length > 0) return cleaned;
+  }
+  return fallbackKey;
+}
 
 /**
  * Parses a standard RIFF/WAVE PCM buffer and returns sample rate, channels, bit depth,
@@ -217,47 +239,84 @@ async function alignWordsWithTranscribeEndpoint(
   return merged;
 }
 
-function getCachePaths(cacheKey: string): { wavPath: string; metaPath: string } {
+function getChapterAssetPaths(chapterSlug: string): {
+  wavPath: string;
+  metaPath: string;
+  publicAudioPath: string;
+} {
   return {
-    wavPath: path.join(CACHE_DIR, `${cacheKey}.wav`),
-    metaPath: path.join(CACHE_DIR, `${cacheKey}.json`),
+    wavPath: path.join(CACHE_DIR, `${chapterSlug}.wav`),
+    metaPath: path.join(CACHE_DIR, `${chapterSlug}.json`),
+    publicAudioPath: `/assets/tts/${chapterSlug}.wav`,
   };
 }
 
-function readDiskCache(cacheKey: string): CachedTtsResult | null {
+function readChapterDiskCache(
+  chapterSlug: string,
+  expectedCacheKey: string,
+): CachedTtsResult | null {
   try {
-    const { wavPath, metaPath } = getCachePaths(cacheKey);
+    const { wavPath, metaPath, publicAudioPath } = getChapterAssetPaths(chapterSlug);
     if (!fs.existsSync(wavPath) || !fs.existsSync(metaPath)) return null;
-    const wavBuf = fs.readFileSync(wavPath);
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Omit<
-      CachedTtsResult,
-      'audioBase64'
-    >;
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as SavedTtsMetadata;
+    if (meta.cacheKey !== expectedCacheKey) return null;
     if (!Array.isArray(meta.words) || meta.words.length === 0) return null;
+    const updatedAt = Number(meta.updatedAt) || Date.now();
     return {
       ...meta,
-      audioBase64: wavBuf.toString('base64'),
+      updatedAt,
+      audioUrl: `${publicAudioPath}?v=${updatedAt}`,
     };
   } catch {
     return null;
   }
 }
 
-function writeDiskCache(cacheKey: string, result: CachedTtsResult): void {
+/**
+ * Always persists the latest generated WAV + word-level timestamps under
+ * `public/assets/tts/<chapterSlug>.{wav,json}`, replacing any older take
+ * for that chapter so every browser and deployment hears the exact same voice.
+ */
+function writeChapterDiskCache(
+  chapterSlug: string,
+  wavBuf: Buffer,
+  meta: SavedTtsMetadata,
+): boolean {
   try {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
-    const { wavPath, metaPath } = getCachePaths(cacheKey);
-    fs.writeFileSync(wavPath, Buffer.from(result.audioBase64, 'base64'));
-    const { audioBase64: _omit, ...meta } = result;
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+    const { wavPath, metaPath } = getChapterAssetPaths(chapterSlug);
+    const tmpWav = `${wavPath}.tmp`;
+    const tmpMeta = `${metaPath}.tmp`;
+    fs.writeFileSync(tmpWav, wavBuf);
+    fs.renameSync(tmpWav, wavPath);
+    fs.writeFileSync(tmpMeta, JSON.stringify(meta, null, 2), 'utf-8');
+    fs.renameSync(tmpMeta, metaPath);
+    return true;
   } catch {
     // Non-fatal if filesystem is read-only in some environments
+    return false;
   }
 }
 
 async function createApp() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
+
+  // Serve latest saved per-chapter TTS audio & word timestamps directly (no stale browser cache)
+  app.use(
+    '/assets/tts',
+    express.static(CACHE_DIR, {
+      maxAge: 0,
+      etag: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.json')) {
+          res.setHeader('Cache-Control', 'no-store');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        }
+      },
+    }),
+  );
 
   app.get('/api/tts/health', (_req, res) => {
     res.json({
@@ -303,16 +362,17 @@ async function createApp() {
         .update(`${voiceName}|${language}|${style}|${script}`)
         .digest('hex')
         .slice(0, 20);
+      const chapterSlug = sanitizeChapterSlug(body.chapterId, cacheKey);
 
       if (!forceRegenerate) {
-        const memHit = memoryCache.get(cacheKey);
-        if (memHit) {
+        const memHit = memoryCache.get(chapterSlug);
+        if (memHit && memHit.cacheKey === cacheKey && memHit.words.length > 0) {
           res.json({ ok: true, cached: true, ...memHit });
           return;
         }
-        const diskHit = readDiskCache(cacheKey);
+        const diskHit = readChapterDiskCache(chapterSlug, cacheKey);
         if (diskHit) {
-          memoryCache.set(cacheKey, diskHit);
+          memoryCache.set(chapterSlug, diskHit);
           res.json({ ok: true, cached: true, ...diskHit });
           return;
         }
@@ -384,8 +444,13 @@ async function createApp() {
             : 'Word-level alignment unavailable.';
       }
 
-      const result: CachedTtsResult = {
-        audioBase64: base64Audio,
+      const updatedAt = Date.now();
+      const { publicAudioPath } = getChapterAssetPaths(chapterSlug);
+      const savedMeta: SavedTtsMetadata = {
+        chapterId: chapterSlug,
+        cacheKey,
+        script,
+        language,
         mimeType: 'audio/wav',
         durationSec: Number(parsed.durationSec.toFixed(3)),
         words,
@@ -393,14 +458,18 @@ async function createApp() {
         model: 'gemini-3.8-flash-lite-tts',
         alignmentSource,
         ...(alignmentWarning ? { alignmentWarning } : {}),
+        updatedAt,
+        audioUrl: `${publicAudioPath}?v=${updatedAt}`,
       };
 
-      if (words.length > 0) {
-        memoryCache.set(cacheKey, result);
-        writeDiskCache(cacheKey, result);
-      }
+      // Always overwrite the chapter's latest saved WAV + JSON on disk
+      const savedToDisk = writeChapterDiskCache(chapterSlug, wavBuf, savedMeta);
+      const responsePayload: CachedTtsResult = savedToDisk
+        ? savedMeta
+        : { ...savedMeta, audioBase64: base64Audio };
 
-      res.json({ ok: true, cached: false, ...result });
+      memoryCache.set(chapterSlug, responsePayload);
+      res.json({ ok: true, cached: false, savedToDisk, ...responsePayload });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unexpected server error generating Gemini TTS.';

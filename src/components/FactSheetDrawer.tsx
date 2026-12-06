@@ -146,7 +146,7 @@ export function FactSheetDrawer({
   return (
     <aside
       aria-label={`${body.name} educational fact sheet`}
-      className="fixed top-14 right-0 bottom-0 z-25 w-full sm:w-[410px] bg-[#0a101d]/96 border-l border-slate-800/90 flex flex-col shadow-2xl"
+      className="fixed top-14 right-0 bottom-0 z-25 w-full sm:w-[360px] lg:w-[410px] bg-[#0a101d]/96 border-l border-slate-800/90 flex flex-col shadow-2xl"
     >
       {/* Header */}
       <div className="px-5 py-4 border-b border-slate-800/80 flex items-start justify-between gap-3">

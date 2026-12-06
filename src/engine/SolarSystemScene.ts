@@ -13,6 +13,7 @@ import {
 } from '../types/astronomy';
 import {
   computeApsidesPositions,
+  computeLocalSpinDelta,
   computeOrbitalPosition,
   computeSubOrbitPosition,
   getCameraDampingLambda,
@@ -1587,13 +1588,24 @@ export class SolarSystemScene {
       if (!this.paused && runtime.currentDetail === 'full') {
         const freezeOuterSpin =
           this.activeVfx.mode === 'cutaway' && this.activeVfx.bodyId === def.id;
+        const isRetrogradeShowcase =
+          this.activeVfx.mode === 'retrograde-spin' && this.activeVfx.bodyId === def.id;
+        // During the retrograde-spin showcase shot, speed up Venus's clockwise backwards spin
+        // so viewers unmistakably see the globe turning in sync with the retrograde arrows.
+        const effectiveRotationSpeed = isRetrogradeShowcase
+          ? -Math.max(Math.abs(def.rotationSpeed), 0.52)
+          : def.rotationSpeed;
+        const spinDt = dt * Math.min(this.simSpeed, 4);
+        const localSpinDelta = computeLocalSpinDelta(
+          effectiveRotationSpeed,
+          def.axialTiltDeg,
+          spinDt,
+        );
         if (!freezeOuterSpin) {
-          runtime.spinTarget.rotation.y +=
-            dt * def.rotationSpeed * Math.min(this.simSpeed, 4);
+          runtime.spinTarget.rotation.y += localSpinDelta;
         }
         if (runtime.cloudMesh && runtime.cloudMesh.visible) {
-          runtime.cloudMesh.rotation.y +=
-            dt * def.rotationSpeed * 1.18 * Math.min(this.simSpeed, 4);
+          runtime.cloudMesh.rotation.y += localSpinDelta * 1.18;
         }
       }
     }
@@ -1751,7 +1763,10 @@ export class SolarSystemScene {
       this.camera.position.copy(this.controls.target).add(_scratchPos);
     }
 
-    const desiredFov = getCameraFovTarget(this.cameraPace, this.cameraTransitionActive);
+    const baseFov = getCameraFovTarget(this.cameraPace, this.cameraTransitionActive);
+    const portraitFovBoost =
+      this.camera.aspect < 1 ? Math.min(20, (1 - this.camera.aspect) * 32) : 0;
+    const desiredFov = baseFov + portraitFovBoost;
     if (Math.abs(this.camera.fov - desiredFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, desiredFov, 4.5, dt);
       this.camera.updateProjectionMatrix();

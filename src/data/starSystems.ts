@@ -128,7 +128,7 @@ export const STAR_SYSTEMS: StarSystem[] = [
         orbitLongitudeAscendingNodeDeg: 76.68,
         orbitArgumentOfPeriapsisDeg: 54.88,
         initialPhaseRad: 2.1,
-        rotationSpeed: -0.025,
+        rotationSpeed: -0.045,
         axialTiltDeg: 177.36,
         textureStyle: 'venus',
         accentColor: '#e7b56b',

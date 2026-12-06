@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -132,13 +133,29 @@ export function ChapterCinemaHud({
     ? getWordChunkAtTime(chapter.wordTimestamps!, chapterTimeSec, 4)
     : getViralCaptionChunk(shot.spokenScript || shot.narrative, shotProgress01, 4);
 
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+  const [viewport, setViewport] = useState(() => ({
+    vw: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    vh: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ vw: window.innerWidth, vh: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const { vw, vh } = viewport;
+  const isCompactMobile = vw < 640;
+  const calloutScale = isCompactMobile ? 0.68 : vw < 1024 ? 0.85 : 1;
   const hasScheduledCallouts = Boolean(shot.calloutBodies && shot.calloutBodies.length > 0);
 
   // Strict bottom safe zone so callouts NEVER collide with the subtitle strip or expanded HUD
-  const bottomSafeY = hudVisible ? vh - 270 : vh - 135;
-  const topSafeY = 96;
+  const bottomSafeY = hudVisible
+    ? Math.max(180, vh - (isCompactMobile ? 310 : 270))
+    : vh - (isCompactMobile ? 115 : 135);
+  const topSafeY = isCompactMobile ? 86 : 96;
 
   // True 2D AABB non-overlapping callout layout + per-callout reveal easing
   const placedBoxes: { left: number; right: number; top: number; bottom: number }[] = [];
@@ -147,6 +164,7 @@ export function ChapterCinemaHud({
     b: { left: number; right: number; top: number; bottom: number },
   ) => !(a.right + 14 < b.left || a.left - 14 > b.right || a.bottom + 12 < b.top || a.top - 12 > b.bottom);
 
+  const edgePad = isCompactMobile ? 14 : 32;
   const calloutLayouts = projectedCallouts.map((c) => {
     const px = c.nx * vw;
     const py = c.ny * vh;
@@ -157,17 +175,23 @@ export function ChapterCinemaHud({
         ? 1
         : 1 - Math.pow(1 - Math.min(1, Math.max(0.18, revealElapsed / 0.34)), 3);
 
-    const diagLen = c.isPrimary ? 70 : 48;
-    const subLen = c.subLabel ? c.subLabel.length * 7.6 + 22 : 0;
-    const estTextW = Math.max(
-      c.label.length * (c.isPrimary ? 13.4 : 10.2) + 22,
+    const diagLen = Math.round((c.isPrimary ? 70 : 48) * calloutScale);
+    const subLen = c.subLabel ? c.subLabel.length * 7.6 * calloutScale + 18 : 0;
+    const rawEstTextW = Math.max(
+      c.label.length * (c.isPrimary ? 13.4 : 10.2) * calloutScale + 18,
       subLen,
-      c.isPrimary ? 215 : 112,
+      (c.isPrimary ? 215 : 112) * calloutScale,
     );
+    const estTextW = Math.min(rawEstTextW, Math.max(120, vw - edgePad * 2 - diagLen - 10));
 
     let dir = c.side === 'left' ? -1 : 1;
-    if (dir === 1 && px + diagLen + estTextW > vw - 32) dir = -1;
-    if (dir === -1 && px - diagLen - estTextW < 32) dir = 1;
+    const fitsRight = px + diagLen + estTextW <= vw - edgePad;
+    const fitsLeft = px - diagLen - estTextW >= edgePad;
+    if (dir === 1 && !fitsRight) {
+      dir = fitsLeft || px > vw * 0.5 ? -1 : 1;
+    } else if (dir === -1 && !fitsLeft) {
+      dir = fitsRight || px < vw * 0.5 ? 1 : -1;
+    }
 
     const buildBox = (testDir: number, testY: number) => {
       const kX = px + testDir * diagLen;
@@ -187,7 +211,7 @@ export function ChapterCinemaHud({
     if (placedBoxes.some((b) => boxesOverlap(candidateBox, b))) {
       const flippedDir = -dir;
       const flipFits =
-        flippedDir === 1 ? px + diagLen + estTextW <= vw - 32 : px - diagLen - estTextW >= 32;
+        flippedDir === 1 ? px + diagLen + estTextW <= vw - edgePad : px - diagLen - estTextW >= edgePad;
       if (flipFits) {
         const flipBox = buildBox(flippedDir, kneeY);
         if (!placedBoxes.some((b) => boxesOverlap(flipBox, b))) {
@@ -216,9 +240,16 @@ export function ChapterCinemaHud({
     }
 
     placedBoxes.push(candidateBox);
-    const kneeX = px + dir * diagLen * localEase;
+    const rawKneeX = px + dir * diagLen * localEase;
+    const kneeX = Math.max(edgePad, Math.min(vw - edgePad, rawKneeX));
     const animKneeY = py + (kneeY - py) * localEase;
-    const endX = kneeX + dir * estTextW * localEase;
+    const rawEndX = kneeX + dir * estTextW * localEase;
+    const endX = Math.max(edgePad, Math.min(vw - edgePad, rawEndX));
+    // Anchor text strictly inside the horizontal leader span so labels NEVER clip off mobile edges
+    const textX =
+      dir === 1
+        ? Math.min(kneeX + Math.round(10 * calloutScale), Math.max(edgePad, vw - edgePad - estTextW))
+        : Math.max(kneeX - Math.round(10 * calloutScale), Math.min(vw - edgePad, edgePad + estTextW));
 
     return {
       c,
@@ -229,7 +260,7 @@ export function ChapterCinemaHud({
       kneeY: animKneeY,
       endX,
       endY: animKneeY,
-      textX: kneeX + dir * 10,
+      textX,
       ease: localEase,
     };
   });
@@ -278,12 +309,12 @@ export function ChapterCinemaHud({
                   />
                   <text
                     x={textX}
-                    y={endY - 10}
+                    y={endY - Math.round(10 * calloutScale)}
                     fill="#ffffff"
                     stroke="rgba(4, 7, 14, 0.88)"
-                    strokeWidth={4}
+                    strokeWidth={isCompactMobile ? 3 : 4}
                     paintOrder="stroke"
-                    fontSize={c.isPrimary ? 23 : 16}
+                    fontSize={Math.round((c.isPrimary ? 23 : 16) * calloutScale)}
                     fontWeight={c.isPrimary ? 700 : 600}
                     fontFamily='"DM Sans", sans-serif'
                     textAnchor={dir === 1 ? 'start' : 'end'}
@@ -294,12 +325,12 @@ export function ChapterCinemaHud({
                   {c.subLabel && (
                     <text
                       x={textX}
-                      y={endY + 18}
+                      y={endY + Math.round(18 * calloutScale)}
                       fill="#bae6fd"
                       stroke="rgba(4, 7, 14, 0.88)"
-                      strokeWidth={3}
+                      strokeWidth={isCompactMobile ? 2.5 : 3}
                       paintOrder="stroke"
-                      fontSize={12}
+                      fontSize={Math.max(10, Math.round(12 * calloutScale))}
                       fontWeight={600}
                       fontFamily='"IBM Plex Mono", monospace'
                       textAnchor={dir === 1 ? 'start' : 'end'}
@@ -326,15 +357,15 @@ export function ChapterCinemaHud({
           {viralChunk.words.length > 0 && !showThankYouOutro && (
             <div
               aria-live="polite"
-              className={`fixed inset-x-0 flex justify-center px-6 text-center transition-all ${
-                hudVisible ? 'bottom-[218px]' : 'bottom-[34px]'
+              className={`fixed inset-x-0 justify-center px-3 sm:px-6 text-center transition-all ${
+                hudVisible ? 'hidden sm:flex bottom-[218px]' : 'flex bottom-[58px] sm:bottom-[34px]'
               }`}
             >
-              <div className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-4 py-1.5 rounded-md bg-[#04070e]/75 border border-slate-700/50 max-w-2xl">
+              <div className="inline-flex flex-wrap items-center justify-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 px-3 sm:px-4 py-1.5 rounded-md bg-[#04070e]/75 border border-slate-700/50 max-w-2xl">
                 {viralChunk.words.map((word, idx) => (
                   <span
                     key={`${word}-${idx}`}
-                    className={`font-display text-lg sm:text-xl font-bold tracking-tight ${
+                    className={`font-display text-base sm:text-xl font-bold tracking-tight ${
                       idx <= viralChunk.activeWordIndex ? 'text-amber-300' : 'text-slate-100/90'
                     }`}
                   >
@@ -404,22 +435,22 @@ export function ChapterCinemaHud({
             {activeItem && (
               <div
                 key={`${activeItem.label}-${activeIdx}`}
-                className={`fixed left-6 sm:left-10 max-w-xl transition-all duration-300 ${
-                  hudVisible ? 'bottom-[242px]' : 'bottom-[102px]'
+                className={`fixed left-4 right-4 sm:left-10 sm:right-auto max-w-xl transition-all duration-300 ${
+                  hudVisible ? 'hidden sm:block bottom-[242px]' : 'bottom-[104px] sm:bottom-[102px]'
                 }`}
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="font-mono-data text-xs font-semibold tracking-[0.18em] uppercase text-amber-400 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
+                  <span className="font-mono-data text-[11px] sm:text-xs font-semibold tracking-[0.16em] uppercase text-amber-400 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
                     {String(activeIdx + 1).padStart(2, '0')} / {String(items.length).padStart(2, '0')} · {activeItem.label}
                   </span>
                 </div>
-                <div className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.06] mt-1.5 drop-shadow-[0_4px_18px_rgba(0,0,0,0.96)]">
+                <div className="font-display text-2xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.06] mt-1.5 drop-shadow-[0_4px_18px_rgba(0,0,0,0.96)]">
                   <span className="text-amber-300">{activeItem.value}</span>
                 </div>
-                <p className="text-sm sm:text-base font-medium text-slate-200/95 mt-1.5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.96)]">
+                <p className="text-xs sm:text-base font-medium text-slate-200/95 mt-1.5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.96)]">
                   {activeItem.detail}
                 </p>
-                <div className="mt-2.5 h-[2px] w-48 bg-white/15 overflow-hidden">
+                <div className="mt-2.5 h-[2px] w-36 sm:w-48 bg-white/15 overflow-hidden">
                   <div
                     className="h-full bg-amber-400 transition-all duration-100"
                     style={{ width: `${Math.round(segProgress * 100)}%` }}
@@ -487,20 +518,20 @@ export function ChapterCinemaHud({
       {showThankYouOutro && captionStyle !== 'none' && (
         <div
           aria-live="polite"
-          className={`fixed inset-x-0 z-25 pointer-events-none flex flex-col items-center justify-center px-6 text-center transition-all ${
-            hudVisible ? 'top-[76px] bottom-[250px]' : 'top-[76px] bottom-[72px]'
+          className={`fixed inset-x-0 z-25 pointer-events-none flex flex-col items-center justify-center px-4 sm:px-6 text-center transition-all ${
+            hudVisible ? 'top-[70px] bottom-[260px] sm:bottom-[250px]' : 'top-[70px] bottom-[72px]'
           }`}
         >
-          <div className="max-w-xl px-7 py-5 rounded-xl bg-[#04070e]/68 backdrop-blur-sm border border-amber-400/30 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
-            <p className="font-mono-data text-[11px] font-semibold tracking-[0.22em] uppercase text-amber-400">
+          <div className="w-full max-w-xl px-5 py-4 sm:px-7 sm:py-5 rounded-xl bg-[#04070e]/68 backdrop-blur-sm border border-amber-400/30 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
+            <p className="font-mono-data text-[10px] sm:text-[11px] font-semibold tracking-[0.18em] sm:tracking-[0.22em] uppercase text-amber-400">
               Helios Observatory · Loksewa Automatic
             </p>
-            <h2 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white mt-2 drop-shadow-[0_4px_18px_rgba(0,0,0,0.95)]">
+            <h2 className="font-display text-2xl sm:text-5xl font-extrabold tracking-tight text-white mt-2 drop-shadow-[0_4px_18px_rgba(0,0,0,0.95)]">
               Thank You for Watching
             </h2>
-            <div className="mx-auto mt-3 h-[2px] w-24 bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
+            <div className="mx-auto mt-3 h-[2px] w-20 sm:w-24 bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
             {isChapterEnded && !isRecording && (
-              <div className="mt-4 flex items-center justify-center gap-2.5 pointer-events-auto">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 pointer-events-auto">
                 {onReplayChapter && (
                   <button
                     type="button"
@@ -595,10 +626,10 @@ export function ChapterCinemaHud({
       ) : (
         <section
           aria-label={`Active Chapter: ${chapter.title}`}
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-25 w-[min(1060px,96vw)] bg-[#080d18]/95 border border-slate-700/80 rounded-lg shadow-2xl overflow-hidden"
+          className="fixed bottom-2.5 sm:bottom-4 left-1/2 -translate-x-1/2 z-25 w-[min(1060px,96vw)] max-h-[46dvh] sm:max-h-none bg-[#080d18]/95 border border-slate-700/80 rounded-lg shadow-2xl overflow-hidden flex flex-col"
         >
         {/* Top Shot Progress Bar */}
-        <div className="h-1 w-full bg-slate-900 flex gap-0.5">
+        <div className="h-1.5 sm:h-1 w-full bg-slate-900 flex gap-0.5 shrink-0">
           {chapter.shots.map((s, i) => {
             const widthPct =
               i < shotIndex ? 100 : i === shotIndex ? shotProgress : 0;
@@ -619,22 +650,22 @@ export function ChapterCinemaHud({
           })}
         </div>
 
-        <div className="p-4 sm:p-5 space-y-3">
+        <div className="p-3 sm:p-5 space-y-2.5 sm:space-y-3 overflow-y-auto obs-scroll">
           {/* Narrative Header */}
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start justify-between gap-2.5 sm:gap-4">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-400">
                 <span className="font-mono-data text-amber-400 font-medium">
                   Chapter {String(chapter.number).padStart(2, '0')}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="truncate">{chapter.title}</span>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="hidden sm:inline truncate">{chapter.title}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-data">
                   Shot {shotIndex + 1}/{chapter.shots.length}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="capitalize text-sky-300">{cameraPace} Camera</span>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="hidden sm:inline capitalize text-sky-300">{cameraPace} Camera</span>
                 {shot.visualEffect && shot.visualEffect !== 'normal' && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -644,13 +675,13 @@ export function ChapterCinemaHud({
                   </>
                 )}
               </div>
-              <h2 className="font-display text-lg sm:text-xl font-semibold text-slate-50 mt-1">
+              <h2 className="font-display text-base sm:text-xl font-semibold text-slate-50 mt-0.5 sm:mt-1">
                 {shot.title}
               </h2>
-              <p className="text-xs sm:text-sm text-slate-300 mt-1 leading-relaxed max-w-3xl">
+              <p className="text-xs sm:text-sm text-slate-300 mt-1 leading-relaxed max-w-3xl line-clamp-2 sm:line-clamp-none">
                 {shot.narrative}
               </p>
-              <p className="text-xs font-mono-data text-amber-300/90 mt-1.5">
+              <p className="hidden sm:block text-xs font-mono-data text-amber-300/90 mt-1.5">
                 Key Fact: {shot.keyFact}
               </p>
             </div>
@@ -819,7 +850,7 @@ export function ChapterCinemaHud({
                 id="chapter-music-select"
                 value={musicTrack}
                 onChange={(e) => onChangeMusic(e.target.value as MusicTrackId)}
-                className="max-w-[205px] bg-[#121b2f] border border-slate-700/70 rounded-md px-2 py-1 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                className="max-w-[140px] sm:max-w-[205px] bg-[#121b2f] border border-slate-700/70 rounded-md px-2 py-1 text-xs text-slate-200 focus:outline-none cursor-pointer"
               >
                 {customAudioLabel && (
                   <option value="custom-audio" className="bg-[#0d1321] text-amber-300">

@@ -12,6 +12,7 @@ import {
 import {
   calculateProgressStats,
   computeApsidesPositions,
+  computeLocalSpinDelta,
   computeOrbitalPosition,
   computeSubOrbitPosition,
   createDefaultProgress,
@@ -129,31 +130,58 @@ test('getViralCaptionChunk splits spoken scripts into timed 3-word viral highlig
   assert.equal(end.activeWordIndex, 1);
 });
 
-test('resolveBodyDetailLevels focuses full detail on Earth family in Relevant mode and supports overrides', () => {
+test('resolveBodyDetailLevels renders focused planet, its moons, and immediate orbital neighbors in full detail', () => {
   const sol = getStarSystemById('sol');
 
-  // Focusing Earth in Relevant mode: Earth, Sun, Moon, ISS are full; Mars/Saturn are basic; Jupiter moons hidden
+  // Focusing Earth in Relevant mode: Sun, Earth (+ Moon/ISS), and immediate orbital neighbors (Venus, Mars) are full;
+  // distant worlds (Mercury, Jupiter, Saturn) stay basic and unrelated moons stay hidden
   const earthRelevant = resolveBodyDetailLevels(sol.bodies, sol.primaryStarId, 'earth', 'relevant', {}, true);
-  assert.equal(earthRelevant['earth'], 'full');
   assert.equal(earthRelevant['sun'], 'full');
+  assert.equal(earthRelevant['venus'], 'full');
+  assert.equal(earthRelevant['earth'], 'full');
   assert.equal(earthRelevant['moon'], 'full');
   assert.equal(earthRelevant['iss'], 'full');
-  assert.equal(earthRelevant['mars'], 'basic');
+  assert.equal(earthRelevant['mars'], 'full');
+  assert.equal(earthRelevant['mercury'], 'basic');
+  assert.equal(earthRelevant['jupiter'], 'basic');
   assert.equal(earthRelevant['saturn'], 'basic');
   assert.equal(earthRelevant['europa'], 'hidden');
 
-  // One-by-one override: turn Saturn ON and Moon to Basic while still focused on Earth
+  // Focusing Venus: immediate neighbors Mercury & Earth are automatically full
+  const venusRelevant = resolveBodyDetailLevels(sol.bodies, sol.primaryStarId, 'venus', 'relevant', {}, true);
+  assert.equal(venusRelevant['mercury'], 'full');
+  assert.equal(venusRelevant['venus'], 'full');
+  assert.equal(venusRelevant['earth'], 'full');
+  assert.equal(venusRelevant['mars'], 'basic');
+
+  // Focusing Saturn: immediate neighbors Jupiter & Uranus + Saturn's moons are full; Earth stays basic
+  const saturnRelevant = resolveBodyDetailLevels(sol.bodies, sol.primaryStarId, 'saturn', 'relevant', {}, true);
+  assert.equal(saturnRelevant['jupiter'], 'full');
+  assert.equal(saturnRelevant['saturn'], 'full');
+  assert.equal(saturnRelevant['titan'], 'full');
+  assert.equal(saturnRelevant['uranus'], 'full');
+  assert.equal(saturnRelevant['earth'], 'basic');
+
+  // Focusing Mercury (innermost): immediate outer neighbor Venus is full; Mars stays basic
+  const mercuryRelevant = resolveBodyDetailLevels(sol.bodies, sol.primaryStarId, 'mercury', 'relevant', {}, true);
+  assert.equal(mercuryRelevant['sun'], 'full');
+  assert.equal(mercuryRelevant['mercury'], 'full');
+  assert.equal(mercuryRelevant['venus'], 'full');
+  assert.equal(mercuryRelevant['earth'], 'basic');
+
+  // One-by-one override: turn Saturn ON and Mars/Moon to Basic while still focused on Earth
   const earthWithOverrides = resolveBodyDetailLevels(
     sol.bodies,
     sol.primaryStarId,
     'earth',
     'relevant',
-    { saturn: 'full', moon: 'basic' },
+    { saturn: 'full', moon: 'basic', mars: 'basic' },
     true,
   );
   assert.equal(earthWithOverrides['saturn'], 'full');
   assert.equal(earthWithOverrides['moon'], 'basic');
   assert.equal(earthWithOverrides['mars'], 'basic');
+  assert.equal(earthWithOverrides['venus'], 'full');
 
   // Focus mode: literally only Earth and Sun are full
   const earthFocusOnly = resolveBodyDetailLevels(sol.bodies, sol.primaryStarId, 'earth', 'focus', {}, true);
@@ -395,3 +423,36 @@ test('retimeChapterToWordTimestamps locks Venus shots and callout revealAtSec to
     `Shot 2 start (${shot2Start}) must lock near spoken word time (${words[mercuryIdx].start})`,
   );
 });
+
+test('computeLocalSpinDelta makes Venus, Uranus, and Pluto spin truly retrograde (opposite Earth) despite >90° axial tilts', () => {
+  const sol = getStarSystemById('sol');
+  const earth = sol.bodies.find((b) => b.id === 'earth');
+  const venus = sol.bodies.find((b) => b.id === 'venus');
+  const uranus = sol.bodies.find((b) => b.id === 'uranus');
+  const pluto = sol.bodies.find((b) => b.id === 'pluto');
+  assert.ok(earth && venus && uranus && pluto);
+
+  // World ecliptic-north spin component ω_y = localSpinDelta * cos(axialTiltRad)
+  // Positive ω_y = prograde (CCW from ecliptic north); Negative ω_y = retrograde (CW from ecliptic north)
+  const worldSpinY = (rotationSpeed: number, axialTiltDeg: number) =>
+    computeLocalSpinDelta(rotationSpeed, axialTiltDeg, 1) *
+    Math.cos((axialTiltDeg * Math.PI) / 180);
+
+  assert.ok(
+    worldSpinY(earth.rotationSpeed, earth.axialTiltDeg) > 0,
+    'Earth must spin prograde (CCW from ecliptic north)',
+  );
+  assert.ok(
+    worldSpinY(venus.rotationSpeed, venus.axialTiltDeg) < 0,
+    'Venus (177.36° tilt) must spin retrograde (CW from ecliptic north, opposite Earth)',
+  );
+  assert.ok(
+    worldSpinY(uranus.rotationSpeed, uranus.axialTiltDeg) < 0,
+    'Uranus (97.77° tilt) must spin retrograde',
+  );
+  assert.ok(
+    worldSpinY(pluto.rotationSpeed, pluto.axialTiltDeg) < 0,
+    'Pluto (122.53° tilt) must spin retrograde',
+  );
+});
+

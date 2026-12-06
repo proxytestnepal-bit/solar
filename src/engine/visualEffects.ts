@@ -1693,6 +1693,8 @@ export function createRetrogradeSpinGroup(radius: number): {
   update: (dt: number) => void;
 } {
   const group = new THREE.Group();
+  // Match Venus's exact 177.36° inverted obliquity (2.64° off vertical)
+  group.rotation.z = THREE.MathUtils.degToRad(180 - 177.36);
 
   // 1. Inverted polar axis shaft with downward-pointing south/north-flip indicator
   const axisMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
