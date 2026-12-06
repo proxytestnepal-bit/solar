@@ -142,6 +142,15 @@ export type DetailOverrideMap = Record<string, 'full' | 'basic'>;
 
 export type TranscriptionLanguage = 'en-US' | 'en-GB' | 'hi-IN' | 'ne-NP';
 
+export type NarrationLanguage = 'en-US' | 'ne-NP';
+
+export interface ChapterShotNarrationTranslation {
+  spokenScript: string;
+  syncCuePhrase?: string;
+  calloutCuePhrases?: string[];
+  gkItemCuePhrases?: string[];
+}
+
 export interface WordTimestamp {
   word: string;
   start: number;
@@ -187,6 +196,8 @@ export interface ChapterShot {
   gkSummaryCard?: GkSummaryCardConfig;
   /** Marks a closing outro shot displaying "Thank You for Watching" */
   isOutro?: boolean;
+  /** Optional localized narration scripts & word-alignment cues while preserving identical 3D visuals */
+  translations?: Partial<Record<NarrationLanguage, ChapterShotNarrationTranslation>>;
   calloutBodies?: {
     bodyId: string;
     label: string;
@@ -213,6 +224,10 @@ export interface Chapter {
   learningObjectives: string[];
   defaultMusicTrack?: MusicTrackId;
   defaultCaptionStyle?: CaptionStyle;
+  /** Languages with authored narration tracks for this chapter (defaults to English only) */
+  supportedLanguages?: NarrationLanguage[];
+  /** Currently active narration language when localized for playback/recording */
+  activeLanguage?: NarrationLanguage;
   /** Bodies that must stay rendered in full high-detail 3D throughout this chapter regardless of smart detail mode */
   alwaysDetailedBodyIds?: string[];
   wordTimestamps?: WordTimestamp[];

@@ -54,15 +54,23 @@ interface CachedTtsResult extends SavedTtsMetadata {
 const memoryCache = new Map<string, CachedTtsResult>();
 const CACHE_DIR = path.resolve(__dirname, 'public/assets/tts');
 
-function sanitizeChapterSlug(rawChapterId: unknown, fallbackKey: string): string {
+function sanitizeChapterSlug(
+  rawChapterId: unknown,
+  language: string,
+  fallbackKey: string,
+): string {
   if (typeof rawChapterId === 'string') {
     const cleaned = rawChapterId
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 80);
-    if (cleaned.length > 0) return cleaned;
+      .slice(0, 72);
+    if (cleaned.length > 0) {
+      if (language === 'en-US') return cleaned;
+      const langSuffix = language.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+      return `${cleaned}-${langSuffix}`;
+    }
   }
   return fallbackKey;
 }
@@ -351,10 +359,14 @@ async function createApp() {
       const voiceName = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Charon';
       const rawLang = typeof body.language === 'string' ? body.language : 'en-US';
       const language = ALLOWED_LANGUAGES.has(rawLang) ? rawLang : 'en-US';
+      const defaultStyle =
+        language === 'ne-NP'
+          ? 'Authoritative, clear Nepali space documentary narrator speaking natural standard Nepali with crisp Devanagari pronunciation and dramatic pauses between key planetary facts'
+          : 'Authoritative, awe-inspiring space documentary narrator with crisp diction and dramatic pauses between key planetary facts';
       const style =
         typeof body.style === 'string' && body.style.trim().length > 0
           ? body.style.trim().slice(0, 220)
-          : 'Authoritative, awe-inspiring space documentary narrator with crisp diction and dramatic pauses between key planetary facts';
+          : defaultStyle;
       const forceRegenerate = body.forceRegenerate === true;
 
       const cacheKey = crypto
@@ -362,7 +374,7 @@ async function createApp() {
         .update(`${voiceName}|${language}|${style}|${script}`)
         .digest('hex')
         .slice(0, 20);
-      const chapterSlug = sanitizeChapterSlug(body.chapterId, cacheKey);
+      const chapterSlug = sanitizeChapterSlug(body.chapterId, language, cacheKey);
 
       if (!forceRegenerate) {
         const memHit = memoryCache.get(chapterSlug);

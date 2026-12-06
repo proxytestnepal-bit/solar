@@ -373,9 +373,10 @@ export const CHAPTERS: Chapter[] = [
     estimatedSeconds: 89,
     defaultMusicTrack: 'gemini-tts',
     defaultCaptionStyle: 'motion-graphics',
+    supportedLanguages: ['en-US', 'ne-NP'],
     alwaysDetailedBodyIds: ['earth', 'venus', 'mercury'],
     summary:
-      'Narrated by Gemini TTS with exact word-level timestamp alignment: watch solar rays strike airless Mercury and escape into freezing space vs. getting trapped inside Venus’s thick CO₂ blanket unable to escape, explore the Morning & Evening Star sulfuric acid cloud mirror, backwards 243-day spin, volcanic plains, 92× pressure, and finish with a complete GK & competitive exams quick-reference sheet.',
+      'Narrated by Gemini TTS (English & Nepali) with exact word-level timestamp alignment: watch solar rays strike airless Mercury and escape into freezing space vs. getting trapped inside Venus’s thick CO₂ blanket unable to escape, explore the Morning & Evening Star sulfuric acid cloud mirror, backwards 243-day spin, volcanic plains, 92× pressure, and finish with a complete GK & competitive exams quick-reference sheet.',
     learningObjectives: [
       'Watch solar rays strike airless Mercury and escape straight into freezing space vs. bouncing trapped inside Venus’s 96.5% CO₂ blanket (464 °C).',
       'Learn why Venus is called the Morning Star & Evening Star (a rocky planet, not a star) with zero moons and zero rings.',
@@ -402,6 +403,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.9,
         visualEffect: 'motion-graphics',
         syncCuePhrase: 'Venus is the hottest',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'सौर्यमण्डलको सबैभन्दा तातो ग्रह शुक्र हो, बुध होइन, यद्यपि बुध सूर्यको सबैभन्दा नजिक छ।',
+            syncCuePhrase: 'सौर्यमण्डलको सबैभन्दा',
+            calloutCuePhrases: ['शुक्र', 'बुध होइन'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -443,6 +452,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.45,
         visualEffect: 'heat-escape',
         syncCuePhrase: 'Mercury has no atmosphere',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'बुध ग्रहमा वायुमण्डल नै छैन। सूर्यका किरणहरू यसको नाङ्गो चट्टानमा पर्छन्, तर सबै ताप सिधै चिसो अन्तरिक्षमा हराउँछ।',
+            syncCuePhrase: 'बुध ग्रहमा वायुमण्डल',
+            calloutCuePhrases: ['वायुमण्डल'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'mercury',
@@ -475,6 +492,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.45,
         visualEffect: 'greenhouse-trap',
         syncCuePhrase: 'Venus is locked inside',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'तर शुक्र ग्रह बाक्लो कार्बन डाइअक्साइडको सिरकभित्र कैद छ। सूर्यको प्रकाश भित्र पस्छ, तर ताप बाहिर अन्तरिक्षमा निस्कन सक्दैन, र सिसा पगाल्ने गरी सधैंभरि थुनिन्छ।',
+            syncCuePhrase: 'तर शुक्र ग्रह बाक्लो',
+            calloutCuePhrases: ['कार्बन डाइअक्साइड'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -507,6 +532,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.6,
         visualEffect: 'cloud-mirror',
         syncCuePhrase: 'Those same toxic',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'यही विषालु सल्फ्युरिक एसिडका बादलहरू विशाल ऐना जस्तै काम गर्छन्, जसले शुक्रलाई हाम्रो आकाशको सबैभन्दा चम्किलो ग्रह बनाउँछ। यसलाई बिहानीको तारा र साँझको तारा भनिन्छ, तर यो तारा होइन, एक ग्रह हो, जसको कुनै चन्द्रमा र कुनै चक्र छैन।',
+            syncCuePhrase: 'यही विषालु सल्फ्युरिक',
+            calloutCuePhrases: ['चम्किलो ग्रह'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -539,6 +572,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.8,
         visualEffect: 'retrograde-spin',
         syncCuePhrase: 'spins completely backwards',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'र यो ग्रह पूरै उल्टो दिशामा घुम्छ, त्यसैले यहाँ सूर्य पश्चिमबाट उदाउँछ, र शुक्रको एक दिन दुई सय त्रिचालिस पृथ्वी दिन बराबर हुन्छ, जुन यसको दुई सय पच्चीस दिनको एक वर्षभन्दा पनि लामो छ।',
+            syncCuePhrase: 'र यो ग्रह पूरै उल्टो',
+            calloutCuePhrases: ['उल्टो'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -571,6 +612,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.5,
         visualEffect: 'venus-volcanic',
         syncCuePhrase: 'Beneath the clouds',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'बाक्लो बादलमुनि विशाल ज्वालामुखी मैदानहरू, अग्ला पहाडहरू, उल्कापिण्डका खाल्डाहरू र सक्रिय ज्वालामुखीका प्रमाणहरू लुकेका छन्।',
+            syncCuePhrase: 'बाक्लो बादलमुनि',
+            calloutCuePhrases: ['ज्वालामुखी'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -603,6 +652,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.6,
         visualEffect: 'pressure-crusher',
         syncCuePhrase: 'Same size as Earth',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'आकारमा पृथ्वी जत्रै भएकोले यसलाई पृथ्वीको जुम्ल्याहा बहिनी भनिन्छ, तर यहाँको सतहको चाप पृथ्वीभन्दा बयानब्बे गुणा बढी कुल्चने खालको छ।',
+            syncCuePhrase: 'आकारमा पृथ्वी जत्रै',
+            calloutCuePhrases: ['बयानब्बे'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -634,6 +691,13 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.9,
         visualEffect: 'motion-graphics',
         syncCuePhrase: 'Venus is a warning',
+        translations: {
+          'ne-NP': {
+            spokenScript: 'शुक्र ग्रह हाम्रा लागि एउटा चेतावनी हो।',
+            syncCuePhrase: 'शुक्र ग्रह हाम्रा लागि',
+            calloutCuePhrases: ['चेतावनी', 'चेतावनी'],
+          },
+        },
         calloutBodies: [
           {
             bodyId: 'venus',
@@ -675,6 +739,14 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.4,
         visualEffect: 'motion-graphics',
         syncCuePhrase: 'For competitive exams',
+        translations: {
+          'ne-NP': {
+            spokenScript:
+              'लोकसेवा र प्रतिस्पर्धी परीक्षाका लागि सम्झनुहोस्: शुक्र सबैभन्दा तातो ग्रह हो, पृथ्वीको जुम्ल्याहा हो, बिहानी र साँझको तारा हो, उल्टो घुम्छ र यसको दिन वर्षभन्दा लामो हुन्छ, यहाँ बयानब्बे गुणा चाप छ, र कुनै चन्द्रमा वा चक्र छैन।',
+            syncCuePhrase: 'लोकसेवा र प्रतिस्पर्धी',
+            gkItemCuePhrases: ['तातो', 'जुम्ल्याहा', 'बिहानी', 'उल्टो', 'दिन', 'बयानब्बे', 'चन्द्रमा'],
+          },
+        },
         gkSummaryCard: {
           badge: 'GK & COMPETITIVE EXAMS',
           title: 'Venus — Exam Quick Notes',
@@ -745,6 +817,12 @@ export const CHAPTERS: Chapter[] = [
         timeScale: 0.6,
         visualEffect: 'motion-graphics',
         syncCuePhrase: 'Thank you for watching',
+        translations: {
+          'ne-NP': {
+            spokenScript: 'हेर्नुभएकोमा धन्यवाद।',
+            syncCuePhrase: 'हेर्नुभएकोमा धन्यवाद',
+          },
+        },
         isOutro: true,
         calloutBodies: [],
       },

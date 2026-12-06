@@ -6,10 +6,12 @@ import { getStarSystemById } from '../data/starSystems';
 import {
   buildAutoSyncedChapterFromWords,
   encodePcm16MonoWav,
+  getChapterTtsAssetSlug,
   parseWordTimestampsJson,
   retimeChapterToWordTimestamps,
 } from '../engine/audioSync';
 import {
+  applyChapterNarrationLanguage,
   calculateProgressStats,
   computeApsidesPositions,
   computeLocalSpinDelta,
@@ -24,6 +26,7 @@ import {
   markIdUnique,
   resolveBodyDetailLevels,
   resolveChapterFromUrl,
+  resolveNarrationLanguageFromUrl,
   searchUniverse,
 } from './astronomy';
 
@@ -455,4 +458,87 @@ test('computeLocalSpinDelta makes Venus, Uranus, and Pluto spin truly retrograde
     'Pluto (122.53° tilt) must spin retrograde',
   );
 });
+
+test('Venus Chapter 2 supports Nepali narration with identical 3D visuals, Devanagari word alignment, and language URL deep links', () => {
+  const venus = CHAPTERS.find((c) => c.id === 'ch-venus-hottest-world');
+  assert.ok(venus);
+  assert.deepEqual(venus.supportedLanguages, ['en-US', 'ne-NP']);
+
+  const nepaliVenus = applyChapterNarrationLanguage(venus, 'ne-NP');
+  assert.equal(nepaliVenus.activeLanguage, 'ne-NP');
+  assert.equal(nepaliVenus.shots.length, venus.shots.length);
+
+  // Exact same visuals, 3D effects, callout labels, GK exam facts, and outro flag across all 10 shots
+  nepaliVenus.shots.forEach((neShot, i) => {
+    const enShot = venus.shots[i];
+    assert.equal(neShot.targetBodyId, enShot.targetBodyId);
+    assert.equal(neShot.visualEffect, enShot.visualEffect);
+    assert.equal(neShot.distanceMultiplier, enShot.distanceMultiplier);
+    assert.equal(neShot.isOutro, enShot.isOutro);
+    assert.ok(
+      /[\u0900-\u097F]/.test(neShot.spokenScript ?? ''),
+      `Shot ${neShot.id} must have Nepali Devanagari spokenScript`,
+    );
+    assert.deepEqual(
+      (neShot.calloutBodies ?? []).map((c) => [c.bodyId, c.label, c.subLabel]),
+      (enShot.calloutBodies ?? []).map((c) => [c.bodyId, c.label, c.subLabel]),
+      `Shot ${neShot.id} callout visual labels must match English exactly`,
+    );
+    if (enShot.gkSummaryCard) {
+      assert.deepEqual(
+        neShot.gkSummaryCard?.items.map((it) => [it.label, it.value, it.detail]),
+        enShot.gkSummaryCard.items.map((it) => [it.label, it.value, it.detail]),
+      );
+    }
+  });
+
+  // Verify Devanagari word-level timestamp retiming locks every shot and callout cue
+  const fullNepaliScript = nepaliVenus.shots.map((s) => s.spokenScript ?? '').join(' ');
+  const tokens = fullNepaliScript.split(/\s+/).filter(Boolean);
+  const words = tokens.map((word, idx) => ({
+    word,
+    start: Number((0.2 + idx * 0.4).toFixed(2)),
+    end: Number((0.2 + idx * 0.4 + 0.34).toFixed(2)),
+  }));
+  const totalDuration = words[words.length - 1].end + 0.8;
+
+  const syncedNe = retimeChapterToWordTimestamps(nepaliVenus, totalDuration, words);
+  assert.equal(syncedNe.wordTimestamps?.length, words.length);
+
+  // Shot 2 (Mercury heat escape) must lock directly to "बुध ग्रहमा वायुमण्डल"
+  const mercuryShot2WordIdx = words.findIndex(
+    (w, i) => w.word.startsWith('बुध') && words[i + 1]?.word.startsWith('ग्रहमा'),
+  );
+  assert.ok(mercuryShot2WordIdx > 0);
+  const shot2Start = syncedNe.shots[0].durationSec;
+  assert.ok(
+    Math.abs(shot2Start - words[mercuryShot2WordIdx].start) < 0.5,
+    `Nepali Shot 2 start (${shot2Start}) must lock to spoken word (${words[mercuryShot2WordIdx].start})`,
+  );
+
+  // Shot 9 GK items must reveal monotonically across the Nepali GK sentence
+  const gkItems = syncedNe.shots[8].gkSummaryCard?.items ?? [];
+  assert.equal(gkItems.length, 7);
+  for (let i = 1; i < gkItems.length; i++) {
+    assert.ok(
+      (gkItems[i].revealAtSec ?? 0) >= (gkItems[i - 1].revealAtSec ?? 0),
+      `Nepali GK item ${i} revealAtSec must be monotonic`,
+    );
+  }
+
+  // Per-language TTS asset slugs keep English unchanged and separate Nepali cleanly
+  assert.equal(getChapterTtsAssetSlug('ch-venus-hottest-world', 'en-US'), 'ch-venus-hottest-world');
+  assert.equal(getChapterTtsAssetSlug('ch-venus-hottest-world', 'ne-NP'), 'ch-venus-hottest-world-ne-np');
+
+  // Deep-link URLs resolve both chapter and narration language
+  assert.equal(resolveChapterFromUrl('/chapter2/ne', '', '')?.id, 'ch-venus-hottest-world');
+  assert.equal(resolveChapterFromUrl('/venus/ne', '', '')?.id, 'ch-venus-hottest-world');
+  assert.equal(resolveChapterFromUrl('/chapter2', '?lang=ne', '')?.id, 'ch-venus-hottest-world');
+  assert.equal(resolveNarrationLanguageFromUrl('/chapter2', '?lang=ne', ''), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/chapter2/ne', '', ''), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/venus/ne', '', ''), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/', '', '#chapter2/ne'), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/chapter2', '', ''), 'en-US');
+});
+
 

@@ -24,6 +24,7 @@ import {
   CaptionStyle,
   Chapter,
   MusicTrackId,
+  NarrationLanguage,
 } from '../types/astronomy';
 import {
   formatDuration,
@@ -51,6 +52,8 @@ interface ChapterCinemaHudProps {
   ttsStatus?: 'idle' | 'generating' | 'synced' | 'error';
   ttsError?: string | null;
   ttsMetaLabel?: string | null;
+  narrationLanguage?: NarrationLanguage;
+  onChangeNarrationLanguage?: (language: NarrationLanguage) => void;
   audioAutoplayBlocked?: boolean;
   onUnlockAudio?: () => void;
   onGenerateGeminiTts?: () => void;
@@ -90,6 +93,8 @@ export function ChapterCinemaHud({
   ttsStatus = 'idle',
   ttsError = null,
   ttsMetaLabel = null,
+  narrationLanguage = 'en-US',
+  onChangeNarrationLanguage,
   audioAutoplayBlocked = false,
   onUnlockAudio,
   onGenerateGeminiTts,
@@ -110,6 +115,9 @@ export function ChapterCinemaHud({
 }: ChapterCinemaHudProps) {
   const shot = chapter.shots[shotIndex];
   if (!shot) return null;
+
+  const supportsNepali = Boolean(chapter.supportedLanguages?.includes('ne-NP'));
+  const activeNarrationLang: NarrationLanguage = supportsNepali ? narrationLanguage : 'en-US';
 
   const shotProgress01 = Math.max(0, Math.min(1, shotElapsedSec / shot.durationSec));
   const shotProgress = shotProgress01 * 100;
@@ -174,6 +182,10 @@ export function ChapterCinemaHud({
       !isPlaying || revealElapsed >= 0.34
         ? 1
         : 1 - Math.pow(1 - Math.min(1, Math.max(0.18, revealElapsed / 0.34)), 3);
+    const fadeOutAlpha =
+      isPlaying && c.hideAtSec !== undefined
+        ? Math.max(0, Math.min(1, (c.hideAtSec - chapterTimeSec) / 0.24))
+        : 1;
 
     const diagLen = Math.round((c.isPrimary ? 70 : 48) * calloutScale);
     const subLen = c.subLabel ? c.subLabel.length * 7.6 * calloutScale + 18 : 0;
@@ -262,6 +274,7 @@ export function ChapterCinemaHud({
       endY: animKneeY,
       textX,
       ease: localEase,
+      fadeOutAlpha,
     };
   });
 
@@ -290,8 +303,8 @@ export function ChapterCinemaHud({
                   <stop offset="100%" stopColor="#7dd3fc" stopOpacity="0" />
                 </radialGradient>
               </defs>
-              {calloutLayouts.map(({ c, px, py, dir, kneeX, kneeY, endX, endY, textX, ease }) => (
-                <g key={`${c.bodyId}-${c.label}`} filter="url(#mg-callout-shadow)">
+              {calloutLayouts.map(({ c, px, py, dir, kneeX, kneeY, endX, endY, textX, ease, fadeOutAlpha }) => (
+                <g key={`${c.bodyId}-${c.label}`} filter="url(#mg-callout-shadow)" opacity={fadeOutAlpha}>
                   <circle
                     cx={px}
                     cy={py}
@@ -573,7 +586,11 @@ export function ChapterCinemaHud({
               {ttsStatus === 'generating' ? (
                 <div className="flex items-center gap-2 text-amber-300">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                  <span>Synthesizing Gemini TTS &amp; syncing word timestamps…</span>
+                  <span>
+                    {activeNarrationLang === 'ne-NP'
+                      ? 'Synthesizing Nepali Gemini TTS & syncing Devanagari timestamps…'
+                      : 'Synthesizing Gemini TTS & syncing word timestamps…'}
+                  </span>
                 </div>
               ) : (
                 <div className="text-rose-300 leading-snug">
@@ -596,6 +613,38 @@ export function ChapterCinemaHud({
               />
             </div>
             <div className="fixed bottom-3.5 right-4 z-25 flex items-center gap-1.5">
+              {supportsNepali && onChangeNarrationLanguage && (
+                <div
+                  role="group"
+                  aria-label="Narration language"
+                  className="flex items-center bg-[#080d18]/90 p-0.5 rounded-md border border-slate-700/70 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeNarrationLanguage('en-US')}
+                    aria-pressed={activeNarrationLang === 'en-US'}
+                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                      activeNarrationLang === 'en-US'
+                        ? 'bg-amber-400 text-[#060911]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    EN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeNarrationLanguage('ne-NP')}
+                    aria-pressed={activeNarrationLang === 'ne-NP'}
+                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                      activeNarrationLang === 'ne-NP'
+                        ? 'bg-amber-400 text-[#060911]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    नेपाली
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={onTogglePlay}
@@ -800,6 +849,39 @@ export function ChapterCinemaHud({
 
             {/* Voice Narration & Soundtrack Selector */}
             <div className="flex items-center gap-1.5">
+              {supportsNepali && onChangeNarrationLanguage && (
+                <div
+                  role="group"
+                  aria-label="Chapter narration language"
+                  className="flex items-center bg-[#060911] p-0.5 rounded border border-slate-800"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeNarrationLanguage('en-US')}
+                    aria-pressed={activeNarrationLang === 'en-US'}
+                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                      activeNarrationLang === 'en-US'
+                        ? 'bg-amber-400 text-[#060911]'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    EN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeNarrationLanguage('ne-NP')}
+                    aria-pressed={activeNarrationLang === 'ne-NP'}
+                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                      activeNarrationLang === 'ne-NP'
+                        ? 'bg-amber-400 text-[#060911]'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    नेपाली
+                  </button>
+                </div>
+              )}
+
               {onGenerateGeminiTts && (
                 <button
                   type="button"

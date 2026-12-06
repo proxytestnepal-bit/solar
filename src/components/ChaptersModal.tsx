@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { CHAPTERS } from '../data/chapters';
 import { getStarSystemById } from '../data/starSystems';
-import { Chapter } from '../types/astronomy';
+import { Chapter, NarrationLanguage } from '../types/astronomy';
 import { formatDuration } from '../utils/astronomy';
 
 interface ChaptersModalProps {
@@ -15,7 +15,7 @@ interface ChaptersModalProps {
   completedChapterIds: string[];
   activeChapterId: string | null;
   onClose: () => void;
-  onPlayChapter: (chapter: Chapter) => void;
+  onPlayChapter: (chapter: Chapter, language?: NarrationLanguage) => void;
   onRecordChapter: (chapter: Chapter) => void;
 }
 
@@ -94,6 +94,12 @@ export function ChaptersModal({
                       <span className="font-mono-data">
                         {formatDuration(chapter.estimatedSeconds)}
                       </span>
+                      {chapter.supportedLanguages?.includes('ne-NP') && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-sky-300 font-medium">EN · नेपाली</span>
+                        </>
+                      )}
                     </div>
                     {isCompleted && (
                       <span className="inline-flex items-center gap-1 text-emerald-400 font-medium shrink-0">
@@ -135,15 +141,32 @@ export function ChaptersModal({
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-2.5 pt-2">
+                <div className="flex flex-wrap items-center gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => onPlayChapter(chapter)}
-                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-[#060911] bg-amber-400 hover:bg-amber-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    onClick={() => onPlayChapter(chapter, 'en-US')}
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-[#060911] bg-amber-400 hover:bg-amber-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{isActive ? 'Restart Chapter' : 'Play Chapter'}</span>
+                    <span>
+                      {chapter.supportedLanguages?.includes('ne-NP')
+                        ? 'Play (EN)'
+                        : isActive
+                          ? 'Restart Chapter'
+                          : 'Play Chapter'}
+                    </span>
                   </button>
+
+                  {chapter.supportedLanguages?.includes('ne-NP') && (
+                    <button
+                      type="button"
+                      onClick={() => onPlayChapter(chapter, 'ne-NP')}
+                      className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:text-amber-100 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Play (नेपाली)</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

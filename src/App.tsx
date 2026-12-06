@@ -33,19 +33,62 @@ import {
   ExportAspectRatio,
   HistoricalMission,
   MusicTrackId,
+  NarrationLanguage,
   SceneDetailMode,
   SearchResultItem,
   UserProgress,
   VisualEffectMode,
 } from './types/astronomy';
 import {
+  applyChapterNarrationLanguage,
   createDefaultProgress,
   formatSimulationEpoch,
   loadProgress,
   markIdUnique,
   resolveChapterFromUrl,
+  resolveNarrationLanguageFromUrl,
   saveProgress,
 } from './utils/astronomy';
+
+interface DeterministicPrepareOptions {
+  chapterId?: string;
+  language?: NarrationLanguage;
+  aspectRatio?: ExportAspectRatio;
+  captionStyle?: CaptionStyle;
+  creatorHandle?: string;
+}
+
+interface DeterministicPrepareResult {
+  chapterId: string;
+  language: NarrationLanguage;
+  totalDurationSec: number;
+  audioUrl: string;
+  audioFilePath: string | null;
+  width: number;
+  height: number;
+  shotCount: number;
+  rendererInfo: { renderer: string; isSoftwareGl: boolean };
+}
+
+interface HeliosRenderApi {
+  prepareDeterministicChapter: (
+    opts?: DeterministicPrepareOptions,
+  ) => Promise<DeterministicPrepareResult>;
+  renderFrameAt: (
+    timeSec: number,
+    dtSec?: number,
+    mimeType?: 'image/jpeg' | 'image/png',
+    quality?: number,
+  ) => string;
+  finishDeterministicChapter: () => void;
+  getRendererInfo: () => { renderer: string; isSoftwareGl: boolean } | null;
+}
+
+declare global {
+  interface Window {
+    __heliosRenderApi?: HeliosRenderApi;
+  }
+}
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
@@ -97,6 +140,15 @@ export default function App() {
   } | null>(null);
 
   // Live Gemini TTS + Word-Level Timestamp Alignment Cache & Status
+  const [narrationLanguage, setNarrationLanguage] = useState<NarrationLanguage>(() =>
+    typeof window !== 'undefined'
+      ? resolveNarrationLanguageFromUrl(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash,
+        )
+      : 'en-US',
+  );
   const [ttsStatus, setTtsStatus] = useState<'idle' | 'generating' | 'synced' | 'error'>('idle');
   const [ttsError, setTtsError] = useState<string | null>(null);
   const [ttsMetaLabel, setTtsMetaLabel] = useState<string | null>(null);
@@ -141,30 +193,39 @@ export default function App() {
   const captionStyleRef = useRef<CaptionStyle>('motion-graphics');
   const creatorHandleRef = useRef<string>('@HeliosObservatory');
   const voiceNarrationRef = useRef<boolean>(false);
+  const narrationLanguageRef = useRef<NarrationLanguage>(narrationLanguage);
   const customAudioUrlRef = useRef<string | null>(null);
+  const deterministicExportRef = useRef<boolean>(false);
+  const lastClockSyncMsRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : 0,
+  );
 
-  activeChapterRef.current = activeChapter;
-  shotIndexRef.current = shotIndex;
-  chapterTimeSecRef.current = chapterTimeSec;
-  chapterPlayingRef.current = chapterPlaying;
-  selectedBodyIdRef.current = selectedBodyId;
-  activeSystemIdRef.current = activeSystemId;
-  cameraPaceRef.current = cameraPace;
-  captionStyleRef.current = captionStyle;
-  creatorHandleRef.current = creatorHandle;
-  voiceNarrationRef.current = voiceNarration;
-  customAudioUrlRef.current = customAudioMeta?.url ?? null;
+  if (!deterministicExportRef.current) {
+    activeChapterRef.current = activeChapter;
+    shotIndexRef.current = shotIndex;
+    chapterTimeSecRef.current = chapterTimeSec;
+    chapterPlayingRef.current = chapterPlaying;
+    selectedBodyIdRef.current = selectedBodyId;
+    activeSystemIdRef.current = activeSystemId;
+    cameraPaceRef.current = cameraPace;
+    captionStyleRef.current = captionStyle;
+    creatorHandleRef.current = creatorHandle;
+    voiceNarrationRef.current = voiceNarration;
+    narrationLanguageRef.current = narrationLanguage;
+    customAudioUrlRef.current = customAudioMeta?.url ?? null;
 
-  if (activeChapter) {
-    const activeShot = activeChapter.shots[shotIndex];
-    shotProgress01Ref.current = activeShot
-      ? Math.max(0, Math.min(1, shotElapsedSec / activeShot.durationSec))
-      : 0;
-  } else {
-    shotProgress01Ref.current = 0;
+    if (activeChapter) {
+      const activeShot = activeChapter.shots[shotIndex];
+      shotProgress01Ref.current = activeShot
+        ? Math.max(0, Math.min(1, shotElapsedSec / activeShot.durationSec))
+        : 0;
+    } else {
+      shotProgress01Ref.current = 0;
+    }
   }
 
   const speakShotScript = useCallback((text: string) => {
+    if (deterministicExportRef.current) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
     // Never overlap browser speechSynthesis with master-clock timed narration tracks
@@ -178,6 +239,7 @@ export default function App() {
     }
     if (!voiceNarrationRef.current || !text.trim()) return;
     const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = narrationLanguageRef.current;
     utterance.rate = 1.02;
     utterance.pitch = 0.96;
     window.speechSynthesis.speak(utterance);
@@ -264,6 +326,7 @@ export default function App() {
       if (customAudioUrlRef.current?.startsWith('blob:')) {
         URL.revokeObjectURL(customAudioUrlRef.current);
       }
+      engine.setAfterRenderCallback(null);
       recorder.stop();
       music.dispose();
       engine.dispose();
@@ -416,10 +479,33 @@ export default function App() {
     [],
   );
 
+  const resolveEffectiveChapterLanguage = useCallback(
+    (chapter: Chapter, preferred?: NarrationLanguage): NarrationLanguage => {
+      const wanted = preferred ?? narrationLanguageRef.current;
+      return chapter.supportedLanguages?.includes(wanted) ? wanted : 'en-US';
+    },
+    [],
+  );
+
   const synthesizeAndSyncGeminiTts = useCallback(
-    async (baseChapter: Chapter, opts?: { forceRegenerate?: boolean }) => {
+    async (
+      baseChapter: Chapter,
+      opts?: { forceRegenerate?: boolean; language?: NarrationLanguage },
+    ) => {
+      const canonicalChapter =
+        CHAPTERS.find((c) => c.id === baseChapter.id) ?? baseChapter;
+      const effectiveLang = resolveEffectiveChapterLanguage(
+        canonicalChapter,
+        opts?.language,
+      );
+      const cacheKey = `${canonicalChapter.id}:${effectiveLang}`;
+      const localizedBase = applyChapterNarrationLanguage(
+        canonicalChapter,
+        effectiveLang,
+      );
+
       const cached = !opts?.forceRegenerate
-        ? geminiTtsCacheRef.current.get(baseChapter.id)
+        ? geminiTtsCacheRef.current.get(cacheKey)
         : undefined;
 
       if (cached) {
@@ -444,34 +530,41 @@ export default function App() {
       const reqId = ++ttsRequestSeqRef.current;
       setTtsStatus('generating');
       setTtsError(null);
-      setTtsMetaLabel('Synthesizing Gemini 3.8 TTS + aligning word timestamps...');
+      setTtsMetaLabel(
+        effectiveLang === 'ne-NP'
+          ? 'Synthesizing Nepali Gemini 3.8 TTS + aligning Devanagari timestamps...'
+          : 'Synthesizing Gemini 3.8 TTS + aligning word timestamps...',
+      );
 
       try {
-        const res = await synthesizeChapterGeminiTts(baseChapter, {
+        const res = await synthesizeChapterGeminiTts(localizedBase, {
           voiceName: 'Charon',
-          language: 'en-US',
+          language: effectiveLang,
           forceRegenerate: opts?.forceRegenerate,
         });
 
-        // Ignore stale response if user exited or switched chapters
+        // Ignore stale response if user exited or switched chapters/languages
         if (reqId !== ttsRequestSeqRef.current) return;
-        if (activeChapterRef.current && activeChapterRef.current.id !== baseChapter.id) return;
+        if (activeChapterRef.current && activeChapterRef.current.id !== canonicalChapter.id) {
+          return;
+        }
 
         const syncedChapter =
           res.words.length > 0
-            ? retimeChapterToWordTimestamps(baseChapter, res.durationSec, res.words)
+            ? retimeChapterToWordTimestamps(localizedBase, res.durationSec, res.words)
             : {
-                ...baseChapter,
-                estimatedSeconds: Math.round(res.durationSec || baseChapter.estimatedSeconds),
+                ...localizedBase,
+                estimatedSeconds: Math.round(res.durationSec || localizedBase.estimatedSeconds),
                 defaultMusicTrack: 'gemini-tts' as MusicTrackId,
               };
 
+        const langTag = effectiveLang === 'ne-NP' ? 'नेपाली' : 'EN';
         const metaLabel =
           res.words.length > 0
-            ? `${res.voiceName} (${res.model}) · ${res.words.length} word timestamps · ${res.durationSec.toFixed(1)}s`
-            : `${res.voiceName} (${res.model}) · ${res.alignmentWarning ?? 'Audio ready'}`;
+            ? `${langTag} · ${res.voiceName} (${res.model}) · ${res.words.length} word timestamps · ${res.durationSec.toFixed(1)}s`
+            : `${langTag} · ${res.voiceName} (${res.model}) · ${res.alignmentWarning ?? 'Audio ready'}`;
 
-        geminiTtsCacheRef.current.set(baseChapter.id, {
+        geminiTtsCacheRef.current.set(cacheKey, {
           chapter: syncedChapter,
           audioUrl: res.audioUrl,
           metaLabel,
@@ -501,13 +594,28 @@ export default function App() {
         setChapterPlaying(true);
       }
     },
-    [applyChapterShot],
+    [applyChapterShot, resolveEffectiveChapterLanguage],
   );
 
   const handleStartChapter = useCallback(
-    (chapter: Chapter, opts?: { autoMusic?: boolean }) => {
-      const cachedTts = geminiTtsCacheRef.current.get(chapter.id);
-      const effectiveChapter = cachedTts ? cachedTts.chapter : chapter;
+    (
+      chapter: Chapter,
+      opts?: { autoMusic?: boolean; language?: NarrationLanguage },
+    ) => {
+      const canonicalBase = CHAPTERS.find((c) => c.id === chapter.id) ?? chapter;
+      if (opts?.language) {
+        setNarrationLanguage(opts.language);
+        narrationLanguageRef.current = opts.language;
+      }
+      const effectiveLang = resolveEffectiveChapterLanguage(
+        canonicalBase,
+        opts?.language,
+      );
+      const cacheKey = `${canonicalBase.id}:${effectiveLang}`;
+      const cachedTts = geminiTtsCacheRef.current.get(cacheKey);
+      const effectiveChapter = cachedTts
+        ? cachedTts.chapter
+        : applyChapterNarrationLanguage(canonicalBase, effectiveLang);
 
       setActiveNav('explore');
       setFactSheetOpen(false);
@@ -544,7 +652,9 @@ export default function App() {
           // Kick off real Gemini TTS + /transcribe word-level alignment immediately
           applyChapterShot(effectiveChapter, 0);
           setIsPreviewingMusic(false);
-          void synthesizeAndSyncGeminiTts(effectiveChapter);
+          void synthesizeAndSyncGeminiTts(canonicalBase, {
+            language: effectiveLang,
+          });
         }
         return;
       }
@@ -567,10 +677,33 @@ export default function App() {
         setIsPreviewingMusic(false);
       }
     },
-    [applyChapterShot, musicTrack, synthesizeAndSyncGeminiTts],
+    [
+      applyChapterShot,
+      musicTrack,
+      resolveEffectiveChapterLanguage,
+      synthesizeAndSyncGeminiTts,
+    ],
   );
 
-  // Deep-link URL auto-start: visiting /chapter2, /chapter/2, /venus, ?chapter=2, #chapter2 etc. starts that chapter immediately
+  const handleChangeNarrationLanguage = useCallback(
+    (nextLang: NarrationLanguage) => {
+      setNarrationLanguage(nextLang);
+      narrationLanguageRef.current = nextLang;
+
+      const current = activeChapterRef.current;
+      if (
+        current &&
+        current.supportedLanguages?.includes('ne-NP') &&
+        !recorderRef.current?.isRecording()
+      ) {
+        const canonical = CHAPTERS.find((c) => c.id === current.id) ?? current;
+        handleStartChapter(canonical, { autoMusic: true, language: nextLang });
+      }
+    },
+    [handleStartChapter],
+  );
+
+  // Deep-link URL auto-start: visiting /chapter2, /chapter2?lang=ne, /chapter2/ne, /venus/ne, ?chapter=2, #chapter2 etc. starts that chapter immediately
   useEffect(() => {
     if (initialUrlHandledRef.current || typeof window === 'undefined') return;
     initialUrlHandledRef.current = true;
@@ -580,8 +713,13 @@ export default function App() {
       window.location.hash,
       CHAPTERS,
     );
+    const urlLang = resolveNarrationLanguageFromUrl(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+    );
     if (matched) {
-      handleStartChapter(matched, { autoMusic: true });
+      handleStartChapter(matched, { autoMusic: true, language: urlLang });
     }
   }, [handleStartChapter]);
 
@@ -597,6 +735,7 @@ export default function App() {
 
   const handleStopRecording = useCallback(() => {
     autoStopOnChapterEndRef.current = false;
+    sceneRef.current?.setAfterRenderCallback(null);
     recorderRef.current?.stop();
     musicRef.current?.stop();
     setIsPreviewingMusic(false);
@@ -659,6 +798,7 @@ export default function App() {
       }
 
       chapterTimeSecRef.current = nextTime;
+      lastClockSyncMsRef.current = now;
       setChapterTimeSec(nextTime);
 
       const { index, shotElapsed } = findShotAtChapterTime(activeChapter, nextTime);
@@ -667,8 +807,9 @@ export default function App() {
         shotIndexRef.current = index;
         setShotIndex(index);
         applyChapterShot(activeChapter, index);
+        recorderRef.current?.resetSmoothing();
       }
-    }, 40);
+    }, 33);
 
     return () => clearInterval(interval);
   }, [
@@ -689,7 +830,7 @@ export default function App() {
     return () => clearInterval(id);
   }, [isRecording]);
 
-  // Keep live SVG vector callout positions smoothly synced to 3D planets & exact revealAtSec timestamps
+  // Keep live SVG vector callout positions smoothly synced to 3D planets at 60 FPS (rAF)
   useEffect(() => {
     if (!activeChapter || captionStyle !== 'motion-graphics') {
       setProjectedCallouts([]);
@@ -701,33 +842,61 @@ export default function App() {
       setProjectedCallouts([]);
       return;
     }
+    let rafId = 0;
     const updateProjection = () => {
-      if (!sceneRef.current) return;
-      const t = chapterTimeSecRef.current;
-      const visibleItems = chapterPlayingRef.current
-        ? items.filter(
-            (c) =>
-              (c.revealAtSec === undefined || t >= c.revealAtSec) &&
-              (c.hideAtSec === undefined || t <= c.hideAtSec),
-          )
-        : items;
-      setProjectedCallouts(
-        visibleItems.length > 0 ? sceneRef.current.getProjectedCallouts(visibleItems) : [],
-      );
+      if (!deterministicExportRef.current && sceneRef.current) {
+        const audioT =
+          chapterPlayingRef.current ? musicRef.current?.getCurrentAudioTime() ?? null : null;
+        const t =
+          audioT !== null && audioT > 0.01 ? audioT : chapterTimeSecRef.current;
+        const visibleItems = chapterPlayingRef.current
+          ? items.filter(
+              (c) =>
+                (c.revealAtSec === undefined || t >= c.revealAtSec) &&
+                (c.hideAtSec === undefined || t <= c.hideAtSec),
+            )
+          : items;
+        setProjectedCallouts(
+          visibleItems.length > 0 ? sceneRef.current.getProjectedCallouts(visibleItems) : [],
+        );
+      }
+      rafId = window.requestAnimationFrame(updateProjection);
     };
-    updateProjection();
-    const id = window.setInterval(updateProjection, 40);
-    return () => clearInterval(id);
+    rafId = window.requestAnimationFrame(updateProjection);
+    return () => window.cancelAnimationFrame(rafId);
   }, [activeChapter, shotIndex, captionStyle]);
 
-  // Live overlay metadata fed to 30fps WebM video compositor
+  // Live overlay metadata fed to 60fps render-locked video compositor & deterministic offline exporter
   const getCurrentVideoOverlay = useCallback((): VideoCaptionOverlay | null => {
     const ch = activeChapterRef.current;
     if (ch) {
-      const shot = ch.shots[shotIndexRef.current] ?? ch.shots[0];
-      const t = chapterTimeSecRef.current;
+      let t = chapterTimeSecRef.current;
+      if (!deterministicExportRef.current && chapterPlayingRef.current) {
+        const audioT = musicRef.current?.getCurrentAudioTime() ?? null;
+        if (audioT !== null && audioT > 0.01) {
+          t = audioT;
+        } else {
+          const interpDt = Math.max(
+            0,
+            Math.min(0.08, (performance.now() - lastClockSyncMsRef.current) / 1000),
+          );
+          t = chapterTimeSecRef.current + interpDt;
+        }
+      }
+      const { index: liveIdx, shotElapsed } = deterministicExportRef.current
+        ? {
+            index: shotIndexRef.current,
+            shotElapsed:
+              shotProgress01Ref.current *
+              (ch.shots[shotIndexRef.current]?.durationSec ?? 1),
+          }
+        : findShotAtChapterTime(ch, t);
+      const shot = ch.shots[liveIdx] ?? ch.shots[0];
+      const liveProgress01 = deterministicExportRef.current
+        ? shotProgress01Ref.current
+        : Math.max(0, Math.min(1, shotElapsed / Math.max(0.01, shot.durationSec)));
       const visibleCalloutConfigs =
-        shot.calloutBodies && chapterPlayingRef.current
+        shot.calloutBodies && (chapterPlayingRef.current || deterministicExportRef.current)
           ? shot.calloutBodies.filter(
               (c) =>
                 (c.revealAtSec === undefined || t >= c.revealAtSec) &&
@@ -742,10 +911,10 @@ export default function App() {
           ? sceneRef.current.getProjectedCallouts(visibleCalloutConfigs)
           : undefined;
       const totalChSec = ch.shots.reduce((acc, s) => acc + s.durationSec, 0) || 1;
-      const isLast = shotIndexRef.current === ch.shots.length - 1;
+      const isLast = liveIdx === ch.shots.length - 1;
       const showThankYouOutro = Boolean(
         shot.isOutro ||
-          (!chapterPlayingRef.current && t >= totalChSec - 0.08) ||
+          (!chapterPlayingRef.current && !deterministicExportRef.current && t >= totalChSec - 0.08) ||
           (isLast && !shot.gkSummaryCard && totalChSec - t <= 1.25 && t > 0.5),
       );
       return {
@@ -755,7 +924,7 @@ export default function App() {
         shotSubtitle: shot.subtitle,
         narrative: shot.narrative,
         spokenScript: shot.spokenScript || shot.narrative,
-        shotProgress01: shotProgress01Ref.current,
+        shotProgress01: liveProgress01,
         chapterTimeSec: t,
         wordTimestamps: ch.wordTimestamps,
         keyFact: shot.keyFact,
@@ -807,7 +976,7 @@ export default function App() {
       keyFact: `Age: ${sys.age} · Constellation: ${sys.constellation}`,
       creatorHandle: creatorHandleRef.current,
     };
-  }, []);
+  }, [findShotAtChapterTime]);
 
   const handleStartRecording = useCallback(async () => {
     const canvas = sceneRef.current?.getCanvas();
@@ -827,24 +996,32 @@ export default function App() {
     let targetChapter: Chapter | null = null;
     if (recordMode === 'chapter') {
       const allChapters = customChapter ? [customChapter, ...CHAPTERS] : CHAPTERS;
-      targetChapter =
+      const baseTarget =
         allChapters.find((c) => c.id === studioChapterId) ?? allChapters[0];
-      filePrefix = `helios-chapter-${targetChapter.number}-${targetChapter.id}`;
+      const effectiveLang = resolveEffectiveChapterLanguage(baseTarget);
+      const cacheKey = `${baseTarget.id}:${effectiveLang}`;
+      targetChapter = applyChapterNarrationLanguage(baseTarget, effectiveLang);
+      const langFileSuffix = effectiveLang === 'ne-NP' ? '-nepali' : '';
+      filePrefix = `helios-chapter-${targetChapter.number}-${targetChapter.id}${langFileSuffix}`;
       setVideoStudioOpen(false);
 
       if (musicTrack === 'gemini-tts') {
-        const cached = geminiTtsCacheRef.current.get(targetChapter.id);
+        const cached = geminiTtsCacheRef.current.get(cacheKey);
         if (cached) {
           musicRef.current?.setGeminiTtsAudioUrl(cached.audioUrl);
           targetChapter = cached.chapter;
         } else {
           setTtsStatus('generating');
           setTtsError(null);
-          setTtsMetaLabel('Synthesizing Gemini 3.8 TTS before recording...');
+          setTtsMetaLabel(
+            effectiveLang === 'ne-NP'
+              ? 'Synthesizing Nepali Gemini 3.8 TTS before recording...'
+              : 'Synthesizing Gemini 3.8 TTS before recording...',
+          );
           try {
             const res = await synthesizeChapterGeminiTts(targetChapter, {
               voiceName: 'Charon',
-              language: 'en-US',
+              language: effectiveLang,
             });
             const syncedChapter =
               res.words.length > 0
@@ -854,11 +1031,12 @@ export default function App() {
                     estimatedSeconds: Math.round(res.durationSec || targetChapter.estimatedSeconds),
                     defaultMusicTrack: 'gemini-tts' as MusicTrackId,
                   };
+            const langTag = effectiveLang === 'ne-NP' ? 'नेपाली' : 'EN';
             const metaLabel =
               res.words.length > 0
-                ? `${res.voiceName} (${res.model}) · ${res.words.length} word timestamps · ${res.durationSec.toFixed(1)}s`
-                : `${res.voiceName} (${res.model}) · ${res.alignmentWarning ?? 'Audio ready'}`;
-            geminiTtsCacheRef.current.set(targetChapter.id, {
+                ? `${langTag} · ${res.voiceName} (${res.model}) · ${res.words.length} word timestamps · ${res.durationSec.toFixed(1)}s`
+                : `${langTag} · ${res.voiceName} (${res.model}) · ${res.alignmentWarning ?? 'Audio ready'}`;
+            geminiTtsCacheRef.current.set(cacheKey, {
               chapter: syncedChapter,
               audioUrl: res.audioUrl,
               metaLabel,
@@ -877,7 +1055,7 @@ export default function App() {
       }
 
       autoStopOnChapterEndRef.current = true;
-      handleStartChapter(targetChapter, { autoMusic: false });
+      handleStartChapter(targetChapter, { autoMusic: false, language: effectiveLang });
     } else {
       autoStopOnChapterEndRef.current = false;
       setVideoStudioOpen(false);
@@ -900,12 +1078,15 @@ export default function App() {
       getOverlay: getCurrentVideoOverlay,
       audioStream,
       fileNamePrefix: filePrefix,
+      externalFrameDriven: true,
       onStop: (result) => {
+        sceneRef.current?.setAfterRenderCallback(null);
         setIsRecording(false);
         setRecordedVideo(result);
         setVideoStudioOpen(true);
       },
       onError: (msg) => {
+        sceneRef.current?.setAfterRenderCallback(null);
         setIsRecording(false);
         setRecorderError(msg);
         setVideoStudioOpen(true);
@@ -913,6 +1094,9 @@ export default function App() {
     });
 
     if (started) {
+      sceneRef.current?.setAfterRenderCallback(() => {
+        recorderRef.current?.pushLiveFrame();
+      });
       setIsRecording(true);
     }
   }, [
@@ -924,8 +1108,198 @@ export default function App() {
     musicTrack,
     recordMode,
     recordedVideo,
+    resolveEffectiveChapterLanguage,
     studioChapterId,
   ]);
+
+  // Deterministic 60 FPS Frame-Stepping Export API (for Colab Pro T4 / headless Playwright + FFmpeg)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const applyShotDirectlyToScene = (chapter: Chapter, index: number) => {
+      const scene = sceneRef.current;
+      const shot = chapter.shots[index];
+      if (!scene || !shot) return;
+      if (shot.systemId !== activeSystemIdRef.current) {
+        activeSystemIdRef.current = shot.systemId;
+        scene.switchSystem(shot.systemId);
+      }
+      scene.setPaused(false);
+      scene.setSimulationSpeed(shot.timeScale);
+      scene.setCameraPace(shot.pace);
+      scene.setVisualEffect(shot.visualEffect ?? 'normal', shot.targetBodyId);
+      scene.focusBody(shot.targetBodyId, {
+        pace: shot.pace,
+        distanceMultiplier: shot.distanceMultiplier,
+        elevationOffsetRatio: shot.elevationOffsetRatio,
+        orbitDriftRadPerSec: shot.orbitDriftRadPerSec,
+        sunRelativeAzimuthRad: shot.sunRelativeAzimuthRad,
+      });
+    };
+
+    window.__heliosRenderApi = {
+      getRendererInfo: () => sceneRef.current?.getRendererInfo() ?? null,
+      prepareDeterministicChapter: async (opts = {}) => {
+        const scene = sceneRef.current;
+        const recorder = recorderRef.current;
+        if (!scene || !recorder) {
+          throw new Error('3D scene or video recorder is not initialized yet.');
+        }
+
+        const chapterId = opts.chapterId ?? 'ch-venus-hottest-world';
+        const baseChapter =
+          CHAPTERS.find((c) => c.id === chapterId) ?? CHAPTERS[1] ?? CHAPTERS[0];
+        const effectiveLang: NarrationLanguage =
+          opts.language && baseChapter.supportedLanguages?.includes(opts.language)
+            ? opts.language
+            : 'en-US';
+        const localized = applyChapterNarrationLanguage(baseChapter, effectiveLang);
+        const aspectRatio: ExportAspectRatio = opts.aspectRatio ?? '4:5';
+        const chosenStyle: CaptionStyle =
+          opts.captionStyle ?? localized.defaultCaptionStyle ?? 'motion-graphics';
+
+        // Stop any live audio/playback before locking deterministic mode
+        musicRef.current?.stop();
+        scene.setAfterRenderCallback(null);
+        setChapterPlaying(false);
+        setFactSheetOpen(false);
+        setVideoStudioOpen(false);
+        setChapterHudVisible(false);
+        scene.setViewportRightInset(0);
+
+        let syncedChapter: Chapter = localized;
+        let audioUrl = '';
+
+        if (localized.defaultMusicTrack === 'gemini-tts') {
+          const res = await synthesizeChapterGeminiTts(localized, {
+            voiceName: 'Charon',
+            language: effectiveLang,
+          });
+          audioUrl = res.audioUrl;
+          syncedChapter =
+            res.words.length > 0
+              ? retimeChapterToWordTimestamps(localized, res.durationSec, res.words)
+              : {
+                  ...localized,
+                  estimatedSeconds: Math.round(res.durationSec || localized.estimatedSeconds),
+                  defaultMusicTrack: 'gemini-tts',
+                };
+        }
+
+        // Wait for Google Fonts (DM Sans, Noto Sans Devanagari, IBM Plex Mono) to finish loading
+        if ('fonts' in document) {
+          try {
+            await document.fonts.ready;
+          } catch {
+            // Proceed with available fonts if document.fonts rejects
+          }
+        }
+
+        // Force full detail on featured chapter planets & immediate neighbors
+        const forcedDetails: DetailOverrideMap = {};
+        if (syncedChapter.alwaysDetailedBodyIds) {
+          for (const id of syncedChapter.alwaysDetailedBodyIds) {
+            forcedDetails[id] = 'full';
+          }
+        }
+        scene.setDetailConfig('relevant', forcedDetails);
+
+        // Lock refs and scene into deterministic frame-stepping mode
+        deterministicExportRef.current = true;
+        activeChapterRef.current = syncedChapter;
+        shotIndexRef.current = 0;
+        chapterTimeSecRef.current = 0;
+        shotProgress01Ref.current = 0;
+        chapterPlayingRef.current = false;
+        captionStyleRef.current = chosenStyle;
+        narrationLanguageRef.current = effectiveLang;
+        if (opts.creatorHandle !== undefined) {
+          creatorHandleRef.current = opts.creatorHandle;
+        }
+
+        // Re-initialize system camera cleanly for Shot 0
+        const firstShot = syncedChapter.shots[0];
+        if (firstShot) {
+          activeSystemIdRef.current = firstShot.systemId;
+          scene.switchSystem(firstShot.systemId);
+        }
+        scene.setDeterministicMode(true);
+        recorder.resetSmoothing();
+        const { width, height } = recorder.prepareOfflineCanvas(aspectRatio);
+
+        applyShotDirectlyToScene(syncedChapter, 0);
+        // Compile shaders/textures on frame 0 with negligible delta so t=0 starts crisp
+        scene.stepDeterministicFrame(0.0005);
+
+        const totalDurationSec = syncedChapter.shots.reduce(
+          (sum, s) => sum + s.durationSec,
+          0,
+        );
+        const audioFilePath = audioUrl.startsWith('/assets/')
+          ? `public${audioUrl}`
+          : null;
+
+        return {
+          chapterId: syncedChapter.id,
+          language: effectiveLang,
+          totalDurationSec,
+          audioUrl,
+          audioFilePath,
+          width,
+          height,
+          shotCount: syncedChapter.shots.length,
+          rendererInfo: scene.getRendererInfo(),
+        };
+      },
+      renderFrameAt: (
+        timeSec: number,
+        dtSec = 1 / 60,
+        mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg',
+        quality = 0.94,
+      ) => {
+        const scene = sceneRef.current;
+        const recorder = recorderRef.current;
+        const ch = activeChapterRef.current;
+        if (!scene || !recorder || !ch) {
+          throw new Error('Call prepareDeterministicChapter() before renderFrameAt().');
+        }
+        const safeDt = Math.max(0.0001, Math.min(0.1, dtSec));
+        chapterTimeSecRef.current = Math.max(0, timeSec);
+
+        const { index, shotElapsed } = findShotAtChapterTime(ch, chapterTimeSecRef.current);
+        const shot = ch.shots[index] ?? ch.shots[0];
+        shotProgress01Ref.current = Math.max(
+          0,
+          Math.min(1, shotElapsed / Math.max(0.01, shot.durationSec)),
+        );
+
+        if (index !== shotIndexRef.current) {
+          shotIndexRef.current = index;
+          applyShotDirectlyToScene(ch, index);
+          recorder.resetSmoothing();
+        }
+
+        scene.stepDeterministicFrame(safeDt);
+        const compCanvas = recorder.renderOfflineFrame(
+          scene.getCanvas(),
+          getCurrentVideoOverlay(),
+          safeDt,
+        );
+        const dataUrl = compCanvas.toDataURL(mimeType, quality);
+        const commaIdx = dataUrl.indexOf(',');
+        return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      },
+      finishDeterministicChapter: () => {
+        deterministicExportRef.current = false;
+        sceneRef.current?.setDeterministicMode(false);
+        recorderRef.current?.resetSmoothing();
+      },
+    };
+
+    return () => {
+      delete window.__heliosRenderApi;
+    };
+  }, [findShotAtChapterTime, getCurrentVideoOverlay]);
 
   const handleApplyCustomAudioSync = useCallback(
     (payload: { audioUrl: string; audioLabel: string; chapter: Chapter }) => {
@@ -1190,6 +1564,8 @@ export default function App() {
           ttsStatus={ttsStatus}
           ttsError={ttsError}
           ttsMetaLabel={ttsMetaLabel}
+          narrationLanguage={narrationLanguage}
+          onChangeNarrationLanguage={handleChangeNarrationLanguage}
           audioAutoplayBlocked={audioAutoplayBlocked}
           onUnlockAudio={() => {
             musicRef.current?.unlockAndSyncAudio(chapterTimeSecRef.current);
@@ -1199,6 +1575,7 @@ export default function App() {
             const base = CHAPTERS.find((c) => c.id === activeChapter.id) ?? activeChapter;
             void synthesizeAndSyncGeminiTts(base, {
               forceRegenerate: ttsStatus === 'synced',
+              language: resolveEffectiveChapterLanguage(base),
             });
           }}
           onToggleHudVisible={() => setChapterHudVisible((v) => !v)}
@@ -1309,13 +1686,14 @@ export default function App() {
             if (track === 'none') {
               musicRef.current?.stop();
             } else if (track === 'gemini-tts') {
-              const cached = geminiTtsCacheRef.current.get(activeChapter.id);
+              const base = CHAPTERS.find((c) => c.id === activeChapter.id) ?? activeChapter;
+              const lang = resolveEffectiveChapterLanguage(base);
+              const cached = geminiTtsCacheRef.current.get(`${base.id}:${lang}`);
               if (cached) {
                 musicRef.current?.setGeminiTtsAudioUrl(cached.audioUrl);
                 musicRef.current?.play('gemini-tts', chapterTimeSecRef.current);
               } else {
-                const base = CHAPTERS.find((c) => c.id === activeChapter.id) ?? activeChapter;
-                void synthesizeAndSyncGeminiTts(base);
+                void synthesizeAndSyncGeminiTts(base, { language: lang });
               }
             } else {
               const offset =
@@ -1399,11 +1777,12 @@ export default function App() {
         completedChapterIds={progress.completedChapterIds}
         activeChapterId={activeChapter?.id ?? null}
         onClose={() => setActiveNav('explore')}
-        onPlayChapter={(chapter) =>
+        onPlayChapter={(chapter, language) =>
           handleStartChapter(chapter, {
             autoMusic:
               chapter.defaultMusicTrack === 'saved-solar-moons' ||
               chapter.defaultMusicTrack === 'gemini-tts',
+            ...(language ? { language } : {}),
           })
         }
         onRecordChapter={(chapter) => {
@@ -1466,6 +1845,8 @@ export default function App() {
         onChangeCreatorHandle={setCreatorHandle}
         voiceNarration={voiceNarration}
         onToggleVoiceNarration={() => setVoiceNarration((v) => !v)}
+        narrationLanguage={narrationLanguage}
+        onChangeNarrationLanguage={handleChangeNarrationLanguage}
         musicTrack={musicTrack}
         onChangeMusicTrack={(track) => {
           setMusicTrack(track);

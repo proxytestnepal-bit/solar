@@ -58,6 +58,7 @@ export interface ProjectedCallout {
   side: 'right' | 'left';
   isPrimary: boolean;
   revealAtSec?: number;
+  hideAtSec?: number;
 }
 
 export interface SceneDisplayOptions {
@@ -188,6 +189,9 @@ export class SolarSystemScene {
   private frameId = 0;
   private lastTickMs = 0;
   private disposed = false;
+  private deterministicMode = false;
+  private afterRenderCb: (() => void) | null = null;
+  private gpuRendererString = 'unknown';
   private onSelectBody: (bodyId: string) => void;
   private onEmptySpaceClick?: () => void;
   private onEpochUpdate?: (simDays: number) => void;
@@ -215,6 +219,7 @@ export class SolarSystemScene {
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
       const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
       const gpu = String(gl.getParameter(param));
+      this.gpuRendererString = gpu;
       gl.getExtension('WEBGL_lose_context')?.loseContext();
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
@@ -876,6 +881,7 @@ export class SolarSystemScene {
       subLabel?: string;
       side?: 'right' | 'left';
       revealAtSec?: number;
+      hideAtSec?: number;
     }[],
   ): ProjectedCallout[] {
     if (!items.length) return [];
@@ -910,10 +916,50 @@ export class SolarSystemScene {
         side,
         isPrimary,
         revealAtSec: item.revealAtSec,
+        hideAtSec: item.hideAtSec,
       });
     }
 
     return results;
+  }
+
+  public setAfterRenderCallback(cb: (() => void) | null): void {
+    this.afterRenderCb = cb;
+  }
+
+  public getRendererInfo(): { isSoftwareGl: boolean; renderer: string } {
+    return {
+      isSoftwareGl: this.isSoftwareGl,
+      renderer: this.gpuRendererString,
+    };
+  }
+
+  /**
+   * Switches between live interactive RAF rendering and deterministic offline
+   * frame-stepping (used for tear-free 60fps video rendering with zero dropped frames).
+   */
+  public setDeterministicMode(enabled: boolean): void {
+    if (this.deterministicMode === enabled) return;
+    this.deterministicMode = enabled;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    if (!enabled && !this.disposed) {
+      this.lastTickMs = performance.now();
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  /**
+   * Advances orbital physics, VFX shaders, and damped camera choreography by an exact
+   * fixed timestep `dtSec` and renders one crisp WebGL frame synchronously.
+   */
+  public stepDeterministicFrame(dtSec: number): void {
+    if (this.disposed) return;
+    const safeDt = Math.max(0.0005, Math.min(0.1, dtSec));
+    this.updateOrbits(safeDt);
+    this.updateCamera(safeDt);
+    this.camera.updateMatrixWorld();
+    this.renderer.render(this.scene, this.camera);
   }
 
   public switchSystem(systemId: string): void {
@@ -1907,15 +1953,17 @@ export class SolarSystemScene {
   }
 
   private tick = (): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.deterministicMode) return;
 
     const now = performance.now();
-    const dt = Math.min(0.08, Math.max(0.001, (now - this.lastTickMs) / 1000));
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTickMs) / 1000));
     this.lastTickMs = now;
 
     this.updateOrbits(dt);
     this.updateCamera(dt);
+    this.camera.updateMatrixWorld();
     this.renderer.render(this.scene, this.camera);
+    this.afterRenderCb?.();
     this.updateLabels();
 
     if (this.onEpochUpdate && now - this.lastEpochBroadcast > 250) {

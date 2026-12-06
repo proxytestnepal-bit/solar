@@ -528,12 +528,25 @@ export interface GeminiTtsSynthesisResult {
 }
 
 function normalizeToken(raw: string): string {
-  return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return raw
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+}
+
+function tokensFuzzyMatch(wordToken: string, cueToken: string): boolean {
+  if (!wordToken || !cueToken) return false;
+  if (wordToken === cueToken) return true;
+  // Support inflected Nepali/Devanagari postpositions (e.g. "शुक्र" <-> "शुक्रको", "ज्वालामुखी" <-> "ज्वालामुखीका")
+  if (cueToken.length >= 3 && wordToken.length >= 3) {
+    return wordToken.startsWith(cueToken) || cueToken.startsWith(wordToken);
+  }
+  return false;
 }
 
 /**
  * Finds the earliest matching phrase index in `words` starting at `fromIndex`
- * (supports exact multi-word sequence match with graceful fuzzy fallback on key tokens).
+ * (supports exact multi-word sequence match with Unicode/Devanagari inflection-aware fallback).
  */
 function findPhraseStartIndex(
   words: WordTimestamp[],
@@ -550,7 +563,7 @@ function findPhraseStartIndex(
   const limit = Math.min(maxIndex, words.length - 1);
   const normalizedWords = words.map((w) => normalizeToken(w.word));
 
-  // Pass 1: exact consecutive match (allowing 1 skipped filler word)
+  // Pass 1: exact consecutive match (allowing up to 2 skipped filler words)
   for (let i = fromIndex; i <= limit; i++) {
     if (normalizedWords[i] !== tokens[0]) continue;
     let wi = i + 1;
@@ -568,11 +581,32 @@ function findPhraseStartIndex(
     if (ti === tokens.length) return i;
   }
 
-  // Pass 2: fallback to first distinctive keyword (>= 4 chars) in the phrase
-  const strongTokens = tokens.filter((t) => t.length >= 4);
+  // Pass 2: prefix/inflection-aware consecutive sequence (handles Nepali postpositions)
+  for (let i = fromIndex; i <= limit; i++) {
+    if (!tokensFuzzyMatch(normalizedWords[i], tokens[0])) continue;
+    let wi = i + 1;
+    let ti = 1;
+    let skips = 0;
+    while (ti < tokens.length && wi <= limit && skips <= 2) {
+      if (tokensFuzzyMatch(normalizedWords[wi], tokens[ti])) {
+        ti++;
+        wi++;
+      } else {
+        skips++;
+        wi++;
+      }
+    }
+    if (ti === tokens.length) return i;
+  }
+
+  // Pass 3: fallback to first distinctive keyword (>= 3 chars) in the phrase
+  const strongTokens = tokens.filter((t) => t.length >= 3);
   const fallbackToken = strongTokens[0] ?? tokens[0];
   for (let i = fromIndex; i <= limit; i++) {
     if (normalizedWords[i] === fallbackToken) return i;
+  }
+  for (let i = fromIndex; i <= limit; i++) {
+    if (tokensFuzzyMatch(normalizedWords[i], fallbackToken)) return i;
   }
 
   return -1;
@@ -704,19 +738,26 @@ export function retimeChapterToWordTimestamps(
   };
 }
 
-function sanitizeChapterAssetSlug(chapterId: string): string {
-  return chapterId
+export function getChapterTtsAssetSlug(
+  chapterId: string,
+  language: TranscriptionLanguage = 'en-US',
+): string {
+  const baseSlug = chapterId
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+    .slice(0, 72);
+  if (!baseSlug) return '';
+  if (language === 'en-US') return baseSlug;
+  const langSuffix = language.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+  return `${baseSlug}-${langSuffix}`;
 }
 
 /**
- * Loads the latest saved static TTS audio + word timestamps for a chapter if the script,
- * voice, and language still match; otherwise calls `/api/tts/chapter` to generate fresh
- * Gemini 3.8 Flash Lite TTS + word-level timestamps and overwrite the chapter's saved files.
+ * Loads the latest saved static TTS audio + word timestamps for a chapter & language if the
+ * script, voice, and language still match; otherwise calls `/api/tts/chapter` to generate fresh
+ * Gemini 3.8 Flash Lite TTS + word-level timestamps and overwrite that language's saved files.
  */
 export async function synthesizeChapterGeminiTts(
   chapter: Chapter,
@@ -731,9 +772,9 @@ export async function synthesizeChapterGeminiTts(
     .filter(Boolean)
     .join(' ');
   const voiceName = options?.voiceName ?? 'Charon';
-  const language = options?.language ?? 'en-US';
+  const language = options?.language ?? chapter.activeLanguage ?? 'en-US';
   const forceRegenerate = options?.forceRegenerate === true;
-  const chapterSlug = sanitizeChapterAssetSlug(chapter.id);
+  const chapterSlug = getChapterTtsAssetSlug(chapter.id, language);
 
   // 1. Static-first check: every browser/deployment immediately shares the exact same saved
   // latest take as long as the chapter script, voice, and language have not changed.

@@ -7,6 +7,7 @@ import {
   CelestialBody,
   Chapter,
   DetailOverrideMap,
+  NarrationLanguage,
   SceneDetailMode,
   SearchFilterType,
   SearchResultItem,
@@ -637,9 +638,105 @@ export function getWordChunkAtTime(
 }
 
 /**
+ * Returns a localized view of a chapter for the requested narration language
+ * while keeping all 3D visuals, camera motion, callout labels, and GK exam card
+ * details 100% identical to the base chapter.
+ */
+export function applyChapterNarrationLanguage(
+  chapter: Chapter,
+  language: NarrationLanguage,
+): Chapter {
+  if (language === 'en-US') {
+    return {
+      ...chapter,
+      activeLanguage: 'en-US',
+    };
+  }
+
+  const hasTranslation = chapter.shots.some((s) => Boolean(s.translations?.[language]));
+  if (!hasTranslation) {
+    return {
+      ...chapter,
+      activeLanguage: 'en-US',
+    };
+  }
+
+  return {
+    ...chapter,
+    activeLanguage: language,
+    shots: chapter.shots.map((shot) => {
+      const tr = shot.translations?.[language];
+      if (!tr) return shot;
+
+      const localizedCallouts = shot.calloutBodies?.map((callout, idx) => ({
+        ...callout,
+        cuePhrase: tr.calloutCuePhrases?.[idx] ?? callout.cuePhrase,
+      }));
+
+      const localizedGkCard = shot.gkSummaryCard
+        ? {
+            ...shot.gkSummaryCard,
+            items: shot.gkSummaryCard.items.map((item, idx) => ({
+              ...item,
+              cuePhrase: tr.gkItemCuePhrases?.[idx] ?? item.cuePhrase,
+            })),
+          }
+        : undefined;
+
+      return {
+        ...shot,
+        spokenScript: tr.spokenScript,
+        syncCuePhrase: tr.syncCuePhrase ?? shot.syncCuePhrase,
+        ...(localizedCallouts ? { calloutBodies: localizedCallouts } : {}),
+        ...(localizedGkCard ? { gkSummaryCard: localizedGkCard } : {}),
+      };
+    }),
+  };
+}
+
+/**
+ * Resolves narration language from URL query/path/hash (e.g. `?lang=ne`,
+ * `?lang=ne-NP`, `/chapter2/ne`, `/venus/ne`, `#chapter2/ne`). Defaults to `'en-US'`.
+ */
+export function resolveNarrationLanguageFromUrl(
+  pathname: string,
+  search: string,
+  hash: string,
+): NarrationLanguage {
+  if (search) {
+    try {
+      const params = new URLSearchParams(search);
+      const qLang = (params.get('lang') || params.get('language') || '').trim().toLowerCase();
+      if (qLang === 'ne' || qLang === 'ne-np' || qLang === 'nepali' || qLang === 'np') {
+        return 'ne-NP';
+      }
+      if (qLang === 'en' || qLang === 'en-us' || qLang === 'english') {
+        return 'en-US';
+      }
+    } catch {
+      // Ignore malformed query string
+    }
+  }
+
+  const pathAndHash = [
+    hash.replace(/^#\/?/, '').trim().toLowerCase(),
+    pathname.replace(/^\/+|\/+$/g, '').trim().toLowerCase(),
+  ];
+
+  for (const seg of pathAndHash) {
+    if (!seg) continue;
+    if (/(?:^|\/)(?:ne|ne-np|nepali)$/.test(seg) || /-(?:ne|nepali)$/.test(seg)) {
+      return 'ne-NP';
+    }
+  }
+
+  return 'en-US';
+}
+
+/**
  * Resolves a chapter from URL path, query string, or hash so links like
- * `/chapter2`, `/chapter/2`, `/chapter-2`, `/chapters/2`, `?chapter=2`,
- * `#chapter2`, or `/venus` auto-start that chapter immediately on page load.
+ * `/chapter2`, `/chapter/2`, `/chapter2/ne`, `/chapter-2`, `/chapters/2`,
+ * `?chapter=2`, `#chapter2`, or `/venus/ne` auto-start that chapter immediately on page load.
  */
 export function resolveChapterFromUrl(
   pathname: string,
@@ -670,7 +767,11 @@ export function resolveChapterFromUrl(
   }
 
   for (const raw of candidates) {
-    const token = raw.toLowerCase();
+    // Strip optional trailing language segment (e.g. "/chapter2/ne" -> "chapter2")
+    const token = raw
+      .toLowerCase()
+      .replace(/\/(?:ne|ne-np|nepali|en|en-us|english)$/, '')
+      .replace(/-(?:ne|nepali)$/, '');
 
     // 1. Numeric chapter route: "chapter2", "chapter-2", "chapter/2", "chapters/2", "ch2", or plain "2"
     const numMatch = token.match(/^(?:chapters?|ch)?[-_ /]?(\d+)$/);

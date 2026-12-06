@@ -30,6 +30,7 @@ import {
   Chapter,
   ExportAspectRatio,
   MusicTrackId,
+  NarrationLanguage,
   TranscriptionLanguage,
 } from '../types/astronomy';
 import { formatDuration } from '../utils/astronomy';
@@ -56,6 +57,8 @@ interface VideoStudioModalProps {
   onChangeCreatorHandle: (handle: string) => void;
   voiceNarration: boolean;
   onToggleVoiceNarration: () => void;
+  narrationLanguage: NarrationLanguage;
+  onChangeNarrationLanguage: (language: NarrationLanguage) => void;
   musicTrack: MusicTrackId;
   onChangeMusicTrack: (track: MusicTrackId) => void;
   musicVolume: number;
@@ -127,6 +130,8 @@ export function VideoStudioModal({
   onChangeCreatorHandle,
   voiceNarration,
   onToggleVoiceNarration,
+  narrationLanguage,
+  onChangeNarrationLanguage,
   musicTrack,
   onChangeMusicTrack,
   musicVolume,
@@ -444,37 +449,82 @@ export function VideoStudioModal({
                 </div>
 
                 {recordMode === 'chapter' && (
-                  <div>
-                    <label
-                      htmlFor="studio-chapter-select"
-                      className="block text-xs text-slate-400 mb-1.5"
-                    >
-                      Select Chapter to Record
-                    </label>
-                    <select
-                      id="studio-chapter-select"
-                      value={selectedChapterId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        onSelectChapterId(nextId);
-                        const ch = availableChapters.find((c) => c.id === nextId);
-                        if (ch?.defaultMusicTrack) {
-                          onChangeMusicTrack(ch.defaultMusicTrack);
-                        }
-                        if (ch?.defaultCaptionStyle) {
-                          onChangeCaptionStyle(ch.defaultCaptionStyle);
-                        }
-                      }}
-                      className="w-full bg-[#121a2d] border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none cursor-pointer"
-                    >
-                      {availableChapters.map((ch) => (
-                        <option key={ch.id} value={ch.id} className="bg-[#0d1321]">
-                          {ch.id === customChapter?.id
-                            ? `Custom Synced: ${ch.title} (${formatDuration(ch.estimatedSeconds)})`
-                            : `Chapter ${ch.number}: ${ch.title} (${formatDuration(ch.estimatedSeconds)})`}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="studio-chapter-select"
+                        className="block text-xs text-slate-400 mb-1.5"
+                      >
+                        Select Chapter to Record
+                      </label>
+                      <select
+                        id="studio-chapter-select"
+                        value={selectedChapterId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          onSelectChapterId(nextId);
+                          const ch = availableChapters.find((c) => c.id === nextId);
+                          if (ch?.defaultMusicTrack) {
+                            onChangeMusicTrack(ch.defaultMusicTrack);
+                          }
+                          if (ch?.defaultCaptionStyle) {
+                            onChangeCaptionStyle(ch.defaultCaptionStyle);
+                          }
+                        }}
+                        className="w-full bg-[#121a2d] border border-slate-700 rounded-md px-3 py-2 text-sm text-slate-100 focus:outline-none cursor-pointer"
+                      >
+                        {availableChapters.map((ch) => (
+                          <option key={ch.id} value={ch.id} className="bg-[#0d1321]">
+                            {ch.id === customChapter?.id
+                              ? `Custom Synced: ${ch.title} (${formatDuration(ch.estimatedSeconds)})`
+                              : `Chapter ${ch.number}: ${ch.title} (${formatDuration(ch.estimatedSeconds)})`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {activeChapter.supportedLanguages?.includes('ne-NP') && (
+                      <div className="p-3 bg-[#0f1729] border border-slate-800 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <div className="text-xs font-medium text-slate-200">
+                            Narration Language (Exact Same 3D Visuals &amp; Details)
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            Switches Gemini TTS voice &amp; word-synced subtitles between English and Nepali.
+                          </div>
+                        </div>
+                        <div
+                          role="group"
+                          aria-label="Chapter export narration language"
+                          className="inline-flex items-center bg-[#060911] p-0.5 rounded-md border border-slate-700/80 shrink-0 self-start sm:self-auto"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onChangeNarrationLanguage('en-US')}
+                            aria-pressed={narrationLanguage === 'en-US'}
+                            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                              narrationLanguage === 'en-US'
+                                ? 'bg-amber-400 text-[#060911]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            English (EN)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeNarrationLanguage('ne-NP')}
+                            aria-pressed={narrationLanguage === 'ne-NP'}
+                            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                              narrationLanguage === 'ne-NP'
+                                ? 'bg-amber-400 text-[#060911]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            नेपाली (Nepali)
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
@@ -845,9 +895,11 @@ export function VideoStudioModal({
             <div className="text-xs text-slate-400 font-mono-data">
               {isRecording
                 ? `Recording active · ${formatDuration(recordingSeconds)} elapsed`
-                : `Output: ${aspectRatio} WebM · ${captionStyle} captions · ${
-                    musicTrack === 'none' ? 'Silent' : 'With Music'
-                  }`}
+                : `Output: ${aspectRatio} WebM · ${captionStyle} captions${
+                    recordMode === 'chapter' && activeChapter.supportedLanguages?.includes('ne-NP')
+                      ? ` · ${narrationLanguage === 'ne-NP' ? 'नेपाली' : 'EN'}`
+                      : ''
+                  } · ${musicTrack === 'none' ? 'Silent' : 'With Audio'}`}
             </div>
 
             {isRecording ? (

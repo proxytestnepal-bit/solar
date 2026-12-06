@@ -112,11 +112,20 @@ export class ChapterVideoRecorder {
   private compCtx: CanvasRenderingContext2D;
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
-  private drawIntervalId: number | null = null;
+  private rafId: number | null = null;
   private startedAt = 0;
   private activeAspect: ExportAspectRatio = '9:16';
   private activeFileName = 'helios-chapter.webm';
   private isRecordingFlag = false;
+  private activeSourceCanvas: HTMLCanvasElement | null = null;
+  private activeIncludeCaptions = true;
+  private activeGetOverlay: (() => VideoCaptionOverlay | null) | null = null;
+  private externalFrameDriven = false;
+  private lastFrameMs = 0;
+  private calloutSmoothState = new Map<
+    string,
+    { kneeY: number; dir: number; lastSeenSec: number }
+  >();
 
   constructor() {
     this.compCanvas = document.createElement('canvas');
@@ -129,6 +138,56 @@ export class ChapterVideoRecorder {
     return this.isRecordingFlag;
   }
 
+  public resetSmoothing(): void {
+    this.calloutSmoothState.clear();
+  }
+
+  /**
+   * Configures the composite canvas for deterministic offline frame-by-frame
+   * export (e.g. 60 FPS headless GPU/Colab rendering piped to FFmpeg).
+   */
+  public prepareOfflineCanvas(aspectRatio: ExportAspectRatio): {
+    canvas: HTMLCanvasElement;
+    width: number;
+    height: number;
+  } {
+    const { width, height } = getExportResolution(aspectRatio);
+    this.compCanvas.width = width;
+    this.compCanvas.height = height;
+    this.activeAspect = aspectRatio;
+    this.resetSmoothing();
+    return { canvas: this.compCanvas, width, height };
+  }
+
+  /**
+   * Synchronously renders one frame into the composite canvas using exact fixed
+   * `dtSec` smoothing for tear-free deterministic video export.
+   */
+  public renderOfflineFrame(
+    sourceCanvas: HTMLCanvasElement,
+    overlay: VideoCaptionOverlay | null,
+    dtSec = 1 / 60,
+  ): HTMLCanvasElement {
+    this.drawCompositeFrame(sourceCanvas, overlay, dtSec);
+    return this.compCanvas;
+  }
+
+  /**
+   * Called directly from Three.js's after-render hook while recording so every
+   * rendered WebGL frame produces an exact 1:1 synced video frame with zero timer drift.
+   */
+  public pushLiveFrame(): void {
+    if (!this.isRecordingFlag || !this.activeSourceCanvas) return;
+    const now = performance.now();
+    const dtSec = Math.min(0.05, Math.max(0.004, (now - this.lastFrameMs) / 1000));
+    this.lastFrameMs = now;
+    this.drawCompositeFrame(
+      this.activeSourceCanvas,
+      this.activeIncludeCaptions && this.activeGetOverlay ? this.activeGetOverlay() : null,
+      dtSec,
+    );
+  }
+
   public start(options: {
     sourceCanvas: HTMLCanvasElement;
     aspectRatio: ExportAspectRatio;
@@ -136,6 +195,7 @@ export class ChapterVideoRecorder {
     getOverlay: () => VideoCaptionOverlay | null;
     audioStream: MediaStream | null;
     fileNamePrefix: string;
+    externalFrameDriven?: boolean;
     onStop: (result: RecordedVideoResult) => void;
     onError: (msg: string) => void;
   }): boolean {
@@ -152,16 +212,23 @@ export class ChapterVideoRecorder {
     const safePrefix = options.fileNamePrefix.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
     const ratioSlug = options.aspectRatio.replace(':', 'x');
     this.activeFileName = `${safePrefix}-${ratioSlug}.webm`;
+    this.activeSourceCanvas = options.sourceCanvas;
+    this.activeIncludeCaptions = options.includeCaptions;
+    this.activeGetOverlay = options.getOverlay;
+    this.externalFrameDriven = Boolean(options.externalFrameDriven);
+    this.resetSmoothing();
+    this.lastFrameMs = performance.now();
 
     // Render one initial frame immediately before capturing stream
     this.drawCompositeFrame(
       options.sourceCanvas,
       options.includeCaptions ? options.getOverlay() : null,
+      1 / 60,
     );
 
     let videoStream: MediaStream;
     try {
-      videoStream = this.compCanvas.captureStream(30);
+      videoStream = this.compCanvas.captureStream(60);
     } catch {
       options.onError('Unable to capture 3D canvas stream.');
       return false;
@@ -181,7 +248,7 @@ export class ChapterVideoRecorder {
     try {
       this.recorder = new MediaRecorder(combinedStream, {
         mimeType,
-        videoBitsPerSecond: 4_800_000,
+        videoBitsPerSecond: 8_000_000,
       });
     } catch {
       try {
@@ -201,12 +268,14 @@ export class ChapterVideoRecorder {
     this.recorder.onstop = () => {
       this.cleanupDrawLoop();
       this.isRecordingFlag = false;
+      this.activeSourceCanvas = null;
+      this.activeGetOverlay = null;
       const durationSec = Math.max(0.5, (performance.now() - this.startedAt) / 1000);
       const blob = new Blob(this.chunks, { type: mimeType });
       const url = URL.createObjectURL(blob);
       let posterUrl = '';
       try {
-        posterUrl = this.compCanvas.toDataURL('image/jpeg', 0.88);
+        posterUrl = this.compCanvas.toDataURL('image/jpeg', 0.9);
       } catch {
         posterUrl = '';
       }
@@ -224,6 +293,8 @@ export class ChapterVideoRecorder {
     this.recorder.onerror = () => {
       this.cleanupDrawLoop();
       this.isRecordingFlag = false;
+      this.activeSourceCanvas = null;
+      this.activeGetOverlay = null;
       options.onError('An error occurred while encoding the chapter video.');
     };
 
@@ -231,13 +302,15 @@ export class ChapterVideoRecorder {
     this.isRecordingFlag = true;
     this.recorder.start(250);
 
-    // 30fps compositing loop
-    this.drawIntervalId = window.setInterval(() => {
-      this.drawCompositeFrame(
-        options.sourceCanvas,
-        options.includeCaptions ? options.getOverlay() : null,
-      );
-    }, 33);
+    // If not externally driven by Three.js's render hook, lock cleanly to requestAnimationFrame
+    if (!this.externalFrameDriven) {
+      const pump = () => {
+        if (!this.isRecordingFlag) return;
+        this.pushLiveFrame();
+        this.rafId = window.requestAnimationFrame(pump);
+      };
+      this.rafId = window.requestAnimationFrame(pump);
+    }
 
     return true;
   }
@@ -248,13 +321,15 @@ export class ChapterVideoRecorder {
     } else {
       this.cleanupDrawLoop();
       this.isRecordingFlag = false;
+      this.activeSourceCanvas = null;
+      this.activeGetOverlay = null;
     }
   }
 
   private cleanupDrawLoop(): void {
-    if (this.drawIntervalId !== null) {
-      clearInterval(this.drawIntervalId);
-      this.drawIntervalId = null;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
     }
   }
 
@@ -289,7 +364,7 @@ export class ChapterVideoRecorder {
     if (words.length > 0) {
       ctx.save();
       const fontSize = isPortrait ? 52 : 46;
-      ctx.font = `800 ${fontSize}px "Bricolage Grotesque", "DM Sans", sans-serif`;
+      ctx.font = `800 ${fontSize}px "Bricolage Grotesque", "DM Sans", "Noto Sans Devanagari", sans-serif`;
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
       ctx.miterLimit = 2;
@@ -376,11 +451,11 @@ export class ChapterVideoRecorder {
     ctx.fillText(overlay.shotSubtitle, pad, baseY);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 32px "Bricolage Grotesque", sans-serif';
+    ctx.font = '700 32px "Bricolage Grotesque", "Noto Sans Devanagari", sans-serif';
     ctx.fillText(overlay.shotTitle, pad, baseY + 38);
 
     ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
-    ctx.font = '400 18px "DM Sans", sans-serif';
+    ctx.font = '400 18px "DM Sans", "Noto Sans Devanagari", sans-serif';
     const afterNarrY = drawWrappedText(
       ctx,
       overlay.narrative,
@@ -414,14 +489,17 @@ export class ChapterVideoRecorder {
     cropW: number,
     cropH: number,
     overlay: VideoCaptionOverlay,
+    dtSec: number,
   ): void {
     const isPortrait = dh > dw;
     const callouts = overlay.callouts ?? [];
     const nowSec = overlay.chapterTimeSec ?? 0;
 
-    // Strict bottom safe zone so callouts never collide with the synchronized subtitle strip
+    // Strict bottom & horizontal safe zones so callouts never clip or collide with subtitles
     const bottomSafeY = dh - (isPortrait ? 175 : 125);
     const topSafeY = 76;
+    const edgePad = isPortrait ? 20 : 28;
+    const dampAlpha = 1 - Math.exp(-12 * Math.max(0.004, dtSec));
 
     const placedBoxes: { left: number; right: number; top: number; bottom: number }[] = [];
     const overlaps = (
@@ -436,22 +514,44 @@ export class ChapterVideoRecorder {
 
       const revealElapsed =
         c.revealAtSec !== undefined ? Math.max(0, nowSec - c.revealAtSec) : overlay.shotProgress01 * 2;
-      const animT = Math.min(1, Math.max(0.2, revealElapsed / 0.32));
+      const animT = Math.min(1, Math.max(0.12, revealElapsed / 0.34));
       const easeOut = 1 - Math.pow(1 - animT, 3);
 
-      const fontSize = c.isPrimary ? (isPortrait ? 32 : 28) : (isPortrait ? 22 : 19);
-      const subFontSize = isPortrait ? 16 : 14;
-      ctx.save();
-      ctx.font = `${c.isPrimary ? 700 : 600} ${fontSize}px "DM Sans", sans-serif`;
-      const textWidth = ctx.measureText(c.label).width;
-      const subWidth = c.subLabel ? c.subLabel.length * (subFontSize * 0.62) + 18 : 0;
-      const diagLen = c.isPrimary ? (isPortrait ? 58 : 54) : 40;
-      const horizLen = Math.max(textWidth + 20, subWidth, c.isPrimary ? 185 : 108);
+      // Smooth fade-out right before hideAtSec so callouts glide off instead of popping
+      let fadeOutAlpha = 1;
+      if (c.hideAtSec !== undefined) {
+        const remaining = c.hideAtSec - nowSec;
+        if (remaining < 0.24) {
+          fadeOutAlpha = Math.max(0, Math.min(1, remaining / 0.24));
+        }
+      }
+      if (fadeOutAlpha <= 0.01) continue;
 
-      // Flip automatically if near right/left edge of the cropped frame
-      let dir = c.side === 'left' ? -1 : 1;
-      if (dir === 1 && px + diagLen + horizLen > dw - 24) dir = -1;
-      if (dir === -1 && px - diagLen - horizLen < 24) dir = 1;
+      const fontSize = c.isPrimary ? (isPortrait ? 30 : 28) : (isPortrait ? 21 : 19);
+      const subFontSize = isPortrait ? 15 : 14;
+      ctx.save();
+      ctx.font = `${c.isPrimary ? 700 : 600} ${fontSize}px "DM Sans", "Noto Sans Devanagari", sans-serif`;
+      const textWidth = ctx.measureText(c.label).width;
+      ctx.font = `600 ${subFontSize}px "IBM Plex Mono", monospace`;
+      const subWidth = c.subLabel ? ctx.measureText(c.subLabel).width + 16 : 0;
+      const diagLen = c.isPrimary ? (isPortrait ? 52 : 54) : 38;
+      const maxHorizLen = Math.max(130, dw - edgePad * 2 - diagLen - 8);
+      const horizLen = Math.min(
+        maxHorizLen,
+        Math.max(textWidth + 20, subWidth, c.isPrimary ? 185 : 108),
+      );
+
+      // Horizontal direction with hysteresis to prevent side-to-side flicker during orbits
+      const key = `${c.bodyId}:${c.label}`;
+      const prevSmooth = this.calloutSmoothState.get(key);
+      const isFresh = !prevSmooth || Math.abs(nowSec - prevSmooth.lastSeenSec) > 0.6;
+      let dir = !isFresh && prevSmooth ? prevSmooth.dir : c.side === 'left' ? -1 : 1;
+      const flipMargin = isFresh ? 0 : 34;
+      if (dir === 1 && px + diagLen + horizLen > dw - edgePad + flipMargin) {
+        if (px - diagLen - horizLen >= edgePad - flipMargin || px > dw * 0.5) dir = -1;
+      } else if (dir === -1 && px - diagLen - horizLen < edgePad - flipMargin) {
+        if (px + diagLen + horizLen <= dw - edgePad + flipMargin || px < dw * 0.5) dir = 1;
+      }
 
       const buildBox = (testDir: number, testY: number) => {
         const kX = px + testDir * diagLen;
@@ -464,15 +564,15 @@ export class ChapterVideoRecorder {
         };
       };
 
-      let kneeY = Math.max(topSafeY, Math.min(bottomSafeY, py - diagLen * 0.82));
-      let box = buildBox(dir, kneeY);
+      let targetKneeY = Math.max(topSafeY, Math.min(bottomSafeY, py - diagLen * 0.82));
+      let box = buildBox(dir, targetKneeY);
 
       if (placedBoxes.some((b) => overlaps(box, b))) {
         const flipDir = -dir;
         const flipFits =
-          flipDir === 1 ? px + diagLen + horizLen <= dw - 24 : px - diagLen - horizLen >= 24;
+          flipDir === 1 ? px + diagLen + horizLen <= dw - edgePad : px - diagLen - horizLen >= edgePad;
         if (flipFits) {
-          const flipBox = buildBox(flipDir, kneeY);
+          const flipBox = buildBox(flipDir, targetKneeY);
           if (!placedBoxes.some((b) => overlaps(flipBox, b))) {
             dir = flipDir;
             box = flipBox;
@@ -481,26 +581,37 @@ export class ChapterVideoRecorder {
       }
 
       for (let step = 1; step <= 8 && placedBoxes.some((b) => overlaps(box, b)); step++) {
-        const tryUp = Math.max(topSafeY, kneeY - step * 72);
+        const tryUp = Math.max(topSafeY, targetKneeY - step * 72);
         const upBox = buildBox(dir, tryUp);
         if (!placedBoxes.some((b) => overlaps(upBox, b))) {
-          kneeY = tryUp;
+          targetKneeY = tryUp;
           box = upBox;
           break;
         }
-        const tryDown = Math.min(bottomSafeY, kneeY + step * 72);
+        const tryDown = Math.min(bottomSafeY, targetKneeY + step * 72);
         const downBox = buildBox(dir, tryDown);
         if (!placedBoxes.some((b) => overlaps(downBox, b))) {
-          kneeY = tryDown;
+          targetKneeY = tryDown;
           box = downBox;
           break;
         }
       }
       placedBoxes.push(box);
 
-      const kneeX = px + dir * diagLen * easeOut;
-      const endY = py + (kneeY - py) * easeOut;
-      const endX = kneeX + dir * horizLen * easeOut;
+      // Exponentially damp kneeY so leader lines glide smoothly instead of stepping vertically
+      const smoothedKneeY =
+        !isFresh && prevSmooth
+          ? prevSmooth.kneeY + (targetKneeY - prevSmooth.kneeY) * dampAlpha
+          : targetKneeY;
+      this.calloutSmoothState.set(key, { kneeY: smoothedKneeY, dir, lastSeenSec: nowSec });
+
+      const rawKneeX = px + dir * diagLen * easeOut;
+      const kneeX = Math.max(edgePad, Math.min(dw - edgePad, rawKneeX));
+      const endY = py + (smoothedKneeY - py) * easeOut;
+      const rawEndX = kneeX + dir * horizLen * easeOut;
+      const endX = Math.max(edgePad, Math.min(dw - edgePad, rawEndX));
+
+      ctx.globalAlpha = fadeOutAlpha;
 
       // Soft glowing halo around anchor point
       const dotGrad = ctx.createRadialGradient(px, py, 1, px, py, c.isPrimary ? 16 : 11);
@@ -531,11 +642,15 @@ export class ChapterVideoRecorder {
       ctx.lineTo(endX, endY);
       ctx.stroke();
 
-      // Label text resting cleanly above the horizontal rule with crisp dark outline
-      ctx.globalAlpha = Math.min(1, easeOut * 1.15);
+      // Label text anchored safely inside viewport edges
+      ctx.globalAlpha = Math.min(1, easeOut * 1.15) * fadeOutAlpha;
+      ctx.font = `${c.isPrimary ? 700 : 600} ${fontSize}px "DM Sans", "Noto Sans Devanagari", sans-serif`;
       ctx.textBaseline = 'bottom';
       ctx.textAlign = dir === 1 ? 'left' : 'right';
-      const textAnchorX = kneeX + dir * 8;
+      const textAnchorX =
+        dir === 1
+          ? Math.min(kneeX + 8, Math.max(edgePad, dw - edgePad - horizLen))
+          : Math.max(kneeX - 8, Math.min(dw - edgePad, edgePad + horizLen));
       ctx.lineWidth = 5;
       ctx.strokeStyle = 'rgba(4, 7, 14, 0.88)';
       ctx.strokeText(c.label, textAnchorX, endY - 9);
@@ -568,7 +683,7 @@ export class ChapterVideoRecorder {
       ctx.textBaseline = 'middle';
       ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
       ctx.shadowBlur = 16;
-      ctx.font = `700 ${isPortrait ? 34 : 30}px "Bricolage Grotesque", "DM Sans", sans-serif`;
+      ctx.font = `700 ${isPortrait ? 34 : 30}px "Bricolage Grotesque", "DM Sans", "Noto Sans Devanagari", sans-serif`;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
       ctx.fillText(overlay.shotTitle, dw / 2, isPortrait ? dh * 0.13 : dh * 0.11);
 
@@ -584,7 +699,7 @@ export class ChapterVideoRecorder {
       ctx.restore();
     }
 
-    // Synchronized word-level subtitle strip at the bottom safe zone (matches live HUD)
+    // Synchronized word-level subtitle strip at the bottom safe zone (matches live HUD, auto-fits narrow 4:5/9:16 frames)
     const subtitleChunk =
       overlay.wordTimestamps &&
       overlay.wordTimestamps.length > 0 &&
@@ -595,24 +710,31 @@ export class ChapterVideoRecorder {
     if (subtitleChunk.words.length > 0 && !overlay.showThankYouOutro) {
       ctx.save();
       const subFontPx = isPortrait ? 28 : 24;
-      ctx.font = `700 ${subFontPx}px "Bricolage Grotesque", "DM Sans", sans-serif`;
+      ctx.font = `700 ${subFontPx}px "Bricolage Grotesque", "DM Sans", "Noto Sans Devanagari", sans-serif`;
       const spaceW = ctx.measureText(' ').width * 1.15;
       const widths = subtitleChunk.words.map((w) => ctx.measureText(w).width);
       const totalW = widths.reduce((a, b) => a + b, 0) + spaceW * (subtitleChunk.words.length - 1);
       const subY = dh - (isPortrait ? 92 : 58);
 
-      // Subtle translucent dark backing pill for crisp readability over planets
       const padX = 18;
       const padY = 10;
-      ctx.fillStyle = 'rgba(4, 7, 14, 0.72)';
-      ctx.fillRect(dw / 2 - totalW / 2 - padX, subY - subFontPx * 0.65 - padY * 0.5, totalW + padX * 2, subFontPx + padY);
+      const maxSubW = dw * 0.88;
+      const fitScale = totalW + padX * 2 > maxSubW ? maxSubW / (totalW + padX * 2) : 1;
 
-      let cursorX = dw / 2 - totalW / 2;
+      ctx.translate(dw / 2, subY);
+      ctx.scale(fitScale, fitScale);
+
+      ctx.fillStyle = 'rgba(4, 7, 14, 0.74)';
+      ctx.beginPath();
+      ctx.roundRect(-totalW / 2 - padX, -subFontPx * 0.65 - padY * 0.5, totalW + padX * 2, subFontPx + padY, 8);
+      ctx.fill();
+
+      let cursorX = -totalW / 2;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       for (let i = 0; i < subtitleChunk.words.length; i++) {
         ctx.fillStyle = i <= subtitleChunk.activeWordIndex ? '#fcd34d' : '#f8fafc';
-        ctx.fillText(subtitleChunk.words[i], cursorX, subY);
+        ctx.fillText(subtitleChunk.words[i], cursorX, 0);
         cursorX += widths[i] + spaceW;
       }
       ctx.restore();
@@ -632,6 +754,7 @@ export class ChapterVideoRecorder {
   private drawCompositeFrame(
     source: HTMLCanvasElement,
     overlay: VideoCaptionOverlay | null,
+    dtSec = 1 / 60,
   ): void {
     const ctx = this.compCtx;
     const dw = this.compCanvas.width;
@@ -672,7 +795,7 @@ export class ChapterVideoRecorder {
         this.drawGkSummaryCard(ctx, dw, dh, overlay.gkSummaryCard, overlay);
       }
       if (overlay.captionStyle === 'motion-graphics') {
-        this.drawMotionGraphicsCallouts(ctx, dw, dh, sw, sh, sx, sy, cropW, cropH, overlay);
+        this.drawMotionGraphicsCallouts(ctx, dw, dh, sw, sh, sx, sy, cropW, cropH, overlay, dtSec);
       } else if (overlay.captionStyle === 'viral' && !overlay.showThankYouOutro) {
         this.drawViralCaptions(ctx, dw, dh, overlay);
       } else if (overlay.captionStyle === 'documentary' && !overlay.showThankYouOutro) {
