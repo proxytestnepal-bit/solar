@@ -1,0 +1,6 @@
+{
+  "name": "Helios Observatory",
+  "description": "Interactive 3D space observatory for exploring real-time solar systems, planets, moons, and spacecraft with educational fact sheets, guided cinematic chapters, mission archives, and social video export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

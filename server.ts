@@ -1,0 +1,440 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const TRANSCRIBE_ENDPOINT = 'https://mukeshpokharel-testing.hf.space/transcribe';
+const ALLOWED_VOICES = new Set(['Charon', 'Kore', 'Puck', 'Fenrir', 'Zephyr']);
+const ALLOWED_LANGUAGES = new Set(['en-US', 'en-GB', 'hi-IN', 'ne-NP']);
+
+// Dedicated v1beta client required for Gemini 3.8 TTS (speechMetadata / speechConfig)
+const ttsAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+interface WordTimestamp {
+  word: string;
+  start: number;
+  end: number;
+}
+
+interface CachedTtsResult {
+  audioBase64: string;
+  mimeType: string;
+  durationSec: number;
+  words: WordTimestamp[];
+  voiceName: string;
+  model: string;
+  alignmentSource: 'hf-transcribe' | 'none';
+  alignmentWarning?: string;
+}
+
+const memoryCache = new Map<string, CachedTtsResult>();
+const CACHE_DIR = path.resolve(__dirname, 'public/assets/tts');
+
+/**
+ * Parses a standard RIFF/WAVE PCM buffer and returns sample rate, channels, bit depth,
+ * raw PCM Int16 samples (mixed to mono), and exact duration in seconds.
+ */
+function parsePcmWav(wavBuf: Buffer): {
+  sampleRate: number;
+  numChannels: number;
+  bitsPerSample: number;
+  monoFloat: Float32Array;
+  durationSec: number;
+} {
+  if (wavBuf.length < 44 || wavBuf.toString('ascii', 0, 4) !== 'RIFF') {
+    throw new Error('Invalid WAV header returned from TTS model.');
+  }
+
+  let sampleRate = 24000;
+  let numChannels = 1;
+  let bitsPerSample = 16;
+  let dataOffset = 44;
+  let dataSize = wavBuf.length - 44;
+
+  // Walk RIFF chunks cleanly so extra metadata chunks never break parsing
+  let offset = 12;
+  while (offset + 8 <= wavBuf.length) {
+    const chunkId = wavBuf.toString('ascii', offset, offset + 4);
+    const chunkSize = wavBuf.readUInt32LE(offset + 4);
+    if (chunkId === 'fmt ') {
+      numChannels = wavBuf.readUInt16LE(offset + 10);
+      sampleRate = wavBuf.readUInt32LE(offset + 12);
+      bitsPerSample = wavBuf.readUInt16LE(offset + 22);
+    } else if (chunkId === 'data') {
+      dataOffset = offset + 8;
+      dataSize = Math.min(chunkSize, wavBuf.length - dataOffset);
+      break;
+    }
+    offset += 8 + chunkSize + (chunkSize % 2);
+  }
+
+  const bytesPerSample = Math.max(1, bitsPerSample / 8);
+  const frameSize = bytesPerSample * numChannels;
+  const totalFrames = Math.floor(dataSize / frameSize);
+  const monoFloat = new Float32Array(totalFrames);
+
+  for (let i = 0; i < totalFrames; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < numChannels; ch++) {
+      const bytePos = dataOffset + i * frameSize + ch * bytesPerSample;
+      if (bitsPerSample === 16 && bytePos + 2 <= wavBuf.length) {
+        sum += wavBuf.readInt16LE(bytePos) / 32768;
+      }
+    }
+    monoFloat[i] = sum / numChannels;
+  }
+
+  const durationSec = sampleRate > 0 ? totalFrames / sampleRate : 0;
+  return { sampleRate, numChannels, bitsPerSample, monoFloat, durationSec };
+}
+
+/**
+ * Resamples mono Float32 PCM to 16 kHz mono 16-bit PCM WAV for the /transcribe endpoint.
+ */
+function resampleTo16kMonoWav(samples: Float32Array, sourceRate: number): Buffer {
+  const targetRate = 16000;
+  const ratio = sourceRate / targetRate;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const dataSize = outLength * 2;
+  const outBuf = Buffer.alloc(44 + dataSize);
+
+  outBuf.write('RIFF', 0, 'ascii');
+  outBuf.writeUInt32LE(36 + dataSize, 4);
+  outBuf.write('WAVE', 8, 'ascii');
+  outBuf.write('fmt ', 12, 'ascii');
+  outBuf.writeUInt32LE(16, 16);
+  outBuf.writeUInt16LE(1, 20); // PCM
+  outBuf.writeUInt16LE(1, 22); // mono
+  outBuf.writeUInt32LE(targetRate, 24);
+  outBuf.writeUInt32LE(targetRate * 2, 28);
+  outBuf.writeUInt16LE(2, 32);
+  outBuf.writeUInt16LE(16, 34);
+  outBuf.write('data', 36, 'ascii');
+  outBuf.writeUInt32LE(dataSize, 40);
+
+  for (let i = 0; i < outLength; i++) {
+    const srcIdx = i * ratio;
+    const idx0 = Math.floor(srcIdx);
+    const idx1 = Math.min(samples.length - 1, idx0 + 1);
+    const frac = srcIdx - idx0;
+    const sample = samples[idx0] * (1 - frac) + samples[idx1] * frac;
+    const clamped = Math.max(-1, Math.min(1, sample));
+    const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    outBuf.writeInt16LE(int16, 44 + i * 2);
+  }
+
+  return outBuf;
+}
+
+async function alignWordsWithTranscribeEndpoint(
+  monoFloat: Float32Array,
+  sourceRate: number,
+  expectedScript: string,
+  language: string,
+): Promise<WordTimestamp[]> {
+  const CHUNK_SEC = 180;
+  const samplesPerChunk = Math.floor(CHUNK_SEC * sourceRate);
+  const totalChunks = Math.max(1, Math.ceil(monoFloat.length / samplesPerChunk));
+  const merged: WordTimestamp[] = [];
+
+  for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+    const startSample = chunkIdx * samplesPerChunk;
+    const endSample = Math.min(monoFloat.length, startSample + samplesPerChunk);
+    const offsetSec = startSample / sourceRate;
+    const chunkDurationSec = (endSample - startSample) / sourceRate;
+
+    const wav16k = resampleTo16kMonoWav(monoFloat.subarray(startSample, endSample), sourceRate);
+    const audioBase64 = wav16k.toString('base64');
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
+    let resp: Response;
+    try {
+      resp = await fetch(TRANSCRIBE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64,
+          mimeType: 'audio/wav',
+          language,
+          text: totalChunks === 1 ? expectedScript : null,
+          duration: Number(chunkDurationSec.toFixed(2)),
+        }),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (!resp.ok) {
+      throw new Error(`Transcribe endpoint returned HTTP ${resp.status}`);
+    }
+
+    const payload = (await resp.json()) as {
+      ok?: boolean;
+      timestamps?: { word?: unknown; start?: unknown; end?: unknown }[];
+      heard?: { word?: unknown; start?: unknown; end?: unknown }[];
+      error?: string;
+    };
+
+    if (payload.ok === false) {
+      throw new Error(payload.error || 'Transcribe endpoint failed.');
+    }
+
+    const rawList =
+      Array.isArray(payload.timestamps) && payload.timestamps.length > 0
+        ? payload.timestamps
+        : payload.heard ?? [];
+
+    for (const item of rawList) {
+      const word = typeof item?.word === 'string' ? item.word.trim() : '';
+      const start = Number(item?.start);
+      const end = Number(item?.end);
+      if (!word || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+      merged.push({
+        word,
+        start: Math.max(0, Number((start + offsetSec).toFixed(3))),
+        end: Math.max(start + offsetSec, Number((end + offsetSec).toFixed(3))),
+      });
+    }
+  }
+
+  return merged;
+}
+
+function getCachePaths(cacheKey: string): { wavPath: string; metaPath: string } {
+  return {
+    wavPath: path.join(CACHE_DIR, `${cacheKey}.wav`),
+    metaPath: path.join(CACHE_DIR, `${cacheKey}.json`),
+  };
+}
+
+function readDiskCache(cacheKey: string): CachedTtsResult | null {
+  try {
+    const { wavPath, metaPath } = getCachePaths(cacheKey);
+    if (!fs.existsSync(wavPath) || !fs.existsSync(metaPath)) return null;
+    const wavBuf = fs.readFileSync(wavPath);
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Omit<
+      CachedTtsResult,
+      'audioBase64'
+    >;
+    if (!Array.isArray(meta.words) || meta.words.length === 0) return null;
+    return {
+      ...meta,
+      audioBase64: wavBuf.toString('base64'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeDiskCache(cacheKey: string, result: CachedTtsResult): void {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const { wavPath, metaPath } = getCachePaths(cacheKey);
+    fs.writeFileSync(wavPath, Buffer.from(result.audioBase64, 'base64'));
+    const { audioBase64: _omit, ...meta } = result;
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+  } catch {
+    // Non-fatal if filesystem is read-only in some environments
+  }
+}
+
+async function createApp() {
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
+
+  app.get('/api/tts/health', (_req, res) => {
+    res.json({
+      ok: true,
+      hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+      model: 'gemini-3.8-flash-lite-tts',
+    });
+  });
+
+  app.post('/api/tts/chapter', async (req, res) => {
+    try {
+      const body = req.body as {
+        chapterId?: unknown;
+        script?: unknown;
+        voiceName?: unknown;
+        style?: unknown;
+        language?: unknown;
+        forceRegenerate?: unknown;
+      };
+
+      const script = typeof body.script === 'string' ? body.script.trim() : '';
+      if (!script) {
+        res.status(400).json({ ok: false, error: 'Narration script is required.' });
+        return;
+      }
+      if (script.length > 6000) {
+        res.status(400).json({ ok: false, error: 'Narration script exceeds 6000 character limit.' });
+        return;
+      }
+
+      const rawVoice = typeof body.voiceName === 'string' ? body.voiceName : 'Charon';
+      const voiceName = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Charon';
+      const rawLang = typeof body.language === 'string' ? body.language : 'en-US';
+      const language = ALLOWED_LANGUAGES.has(rawLang) ? rawLang : 'en-US';
+      const style =
+        typeof body.style === 'string' && body.style.trim().length > 0
+          ? body.style.trim().slice(0, 220)
+          : 'Authoritative, awe-inspiring space documentary narrator with crisp diction and dramatic pauses between key planetary facts';
+      const forceRegenerate = body.forceRegenerate === true;
+
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(`${voiceName}|${language}|${style}|${script}`)
+        .digest('hex')
+        .slice(0, 20);
+
+      if (!forceRegenerate) {
+        const memHit = memoryCache.get(cacheKey);
+        if (memHit) {
+          res.json({ ok: true, cached: true, ...memHit });
+          return;
+        }
+        const diskHit = readDiskCache(cacheKey);
+        if (diskHit) {
+          memoryCache.set(cacheKey, diskHit);
+          res.json({ ok: true, cached: true, ...diskHit });
+          return;
+        }
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          ok: false,
+          error:
+            'Gemini API key is not configured. Please check GEMINI_API_KEY in Settings > Secrets to synthesize Gemini TTS narration.',
+        });
+        return;
+      }
+
+      const ttsResponse = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: script,
+                speechMetadata: { style },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+
+      const base64Audio =
+        ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({
+          ok: false,
+          error: 'Gemini TTS returned no audio data for this script.',
+        });
+        return;
+      }
+
+      const wavBuf = Buffer.from(base64Audio, 'base64');
+      const parsed = parsePcmWav(wavBuf);
+
+      let words: WordTimestamp[] = [];
+      let alignmentSource: 'hf-transcribe' | 'none' = 'none';
+      let alignmentWarning: string | undefined;
+
+      try {
+        words = await alignWordsWithTranscribeEndpoint(
+          parsed.monoFloat,
+          parsed.sampleRate,
+          script,
+          language,
+        );
+        if (words.length > 0) {
+          alignmentSource = 'hf-transcribe';
+        }
+      } catch (err) {
+        alignmentWarning =
+          err instanceof Error
+            ? `Word-level alignment unavailable (${err.message})`
+            : 'Word-level alignment unavailable.';
+      }
+
+      const result: CachedTtsResult = {
+        audioBase64: base64Audio,
+        mimeType: 'audio/wav',
+        durationSec: Number(parsed.durationSec.toFixed(3)),
+        words,
+        voiceName,
+        model: 'gemini-3.8-flash-lite-tts',
+        alignmentSource,
+        ...(alignmentWarning ? { alignmentWarning } : {}),
+      };
+
+      if (words.length > 0) {
+        memoryCache.set(cacheKey, result);
+        writeDiskCache(cacheKey, result);
+      }
+
+      res.json({ ok: true, cached: false, ...result });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unexpected server error generating Gemini TTS.';
+      const status =
+        message.includes('API_KEY_INVALID') || message.includes('403')
+          ? 403
+          : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
+            ? 429
+            : 500;
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Helios Observatory server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createApp().catch((err) => {
+  console.error('Failed to start Helios Observatory server:', err);
+  process.exit(1);
+});
