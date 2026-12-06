@@ -41,6 +41,8 @@ export function getExportResolution(aspect: ExportAspectRatio): { width: number;
       return { width: 1280, height: 720 };
     case '9:16':
       return { width: 720, height: 1280 };
+    case '4:5':
+      return { width: 864, height: 1080 };
     case '1:1':
       return { width: 960, height: 960 };
   }

@@ -74,8 +74,9 @@ interface VideoStudioModalProps {
 
 const ASPECT_OPTIONS: { id: ExportAspectRatio; label: string; platforms: string }[] = [
   { id: '9:16', label: '9:16 Vertical', platforms: 'Reels · TikTok · Shorts (720×1280)' },
+  { id: '4:5', label: '4:5 Portrait', platforms: 'Instagram · FB Feed (864×1080)' },
   { id: '16:9', label: '16:9 Landscape', platforms: 'YouTube · X · LinkedIn (1280×720)' },
-  { id: '1:1', label: '1:1 Square', platforms: 'Instagram · Threads Feed (960×960)' },
+  { id: '1:1', label: '1:1 Square', platforms: 'Instagram · Threads (960×960)' },
 ];
 
 const CAPTION_OPTIONS: { id: CaptionStyle; label: string; desc: string }[] = [
@@ -483,7 +484,7 @@ export function VideoStudioModal({
                 <h3 className="text-xs font-medium text-slate-400">
                   02. Social Platform Aspect Ratio
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {ASPECT_OPTIONS.map((opt) => {
                     const active = aspectRatio === opt.id;
                     return (

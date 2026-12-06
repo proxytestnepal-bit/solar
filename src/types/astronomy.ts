@@ -251,7 +251,7 @@ export type MusicTrackId =
   | 'celestial-piano'
   | 'interstellar-horizon';
 
-export type ExportAspectRatio = '16:9' | '9:16' | '1:1';
+export type ExportAspectRatio = '16:9' | '9:16' | '4:5' | '1:1';
 
 export type SearchFilterType =
   | 'all'
