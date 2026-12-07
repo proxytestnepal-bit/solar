@@ -400,6 +400,30 @@ export function createAsteroidDeflectionGroup(planetRadius: number): {
 }
 
 /**
+ * Shared crisp 64x64 circular Airy-disk star texture fading smoothly to transparent
+ * well inside the sprite boundary so THREE.Points stars NEVER render as hard square boxes!
+ */
+export function createRoundStarSpriteTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const half = size / 2;
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half * 0.92);
+  g.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  g.addColorStop(0.18, 'rgba(255, 255, 255, 0.92)');
+  g.addColorStop(0.42, 'rgba(220, 238, 255, 0.36)');
+  g.addColorStop(0.74, 'rgba(180, 210, 255, 0.08)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
  * Creates a swirling 3D Milky Way Spiral Galaxy backdrop with Sol's location reticle.
  */
 export function createSpiralGalaxyBackdrop(): THREE.Group {
@@ -446,10 +470,12 @@ export function createSpiralGalaxyBackdrop(): THREE.Group {
   const points = new THREE.Points(
     geo,
     new THREE.PointsMaterial({
-      size: 1.5,
+      size: 2.8,
+      map: createRoundStarSpriteTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
+      alphaTest: 0.01,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
@@ -2603,8 +2629,8 @@ export function createSolarHelicalMotionGroup(
   const T0 = new THREE.Vector3(0, 0.8660254, -0.5).normalize(); // Initial forward tangent at theta=0
   const N0 = new THREE.Vector3(-1, 0, 0); // Inward radial vector pointing straight to Sagittarius A*
   const B0 = new THREE.Vector3().crossVectors(T0, N0).normalize(); // Galactic north polar axis
-  const GALACTIC_RADIUS = 195; // Tight enough to frame Sagittarius A* + whole Solar System together, cleanly clearing Pluto (112) & accretion disk (66)!
-  const SUN_GALACTIC_SPEED = 3.25; // Produces ~1.8:1 textbook helical coils & sweeps >420° fast around Sagittarius A* over 60s!
+  const GALACTIC_RADIUS = 205; // Mean radius around Sagittarius A* (non-circular rosette swings 176..234, clearing Pluto & accretion disk!)
+  const SUN_GALACTIC_SPEED = 3.35; // Sweeps >420° fast around Sagittarius A* over 61s with ~1.8:1 planetary coils
   const RAMP_SIM_SEC = 2.6; // Snappy C2 ignition right as Shot 2 starts
 
   const startSimTime = getSimTime();
@@ -2624,42 +2650,60 @@ export function createSolarHelicalMotionGroup(
     return SUN_GALACTIC_SPEED * (u - RAMP_SIM_SEC * 0.5);
   };
 
-  // Exact world position on the curved Milky Way circular orbit around Sagittarius A*
+  // True NON-CIRCULAR undulating 3D galactic rosette-wave orbit around Sagittarius A*:
+  // 1. Radial epicyclic oscillation (swings inward to perigalacticon & outward to apogalacticon)
+  // 2. Vertical carousel/dolphin bobbing weaving above & below the butterfly-flapping Milky Way plane
+  // Satisfies P(0) = (0, 0, 0) for seamless launch from Shot 1!
+  const _corePosMath = new THREE.Vector3(
+    N0.x * GALACTIC_RADIUS,
+    N0.y * GALACTIC_RADIUS,
+    N0.z * GALACTIC_RADIUS,
+  );
+  const _ptA = new THREE.Vector3();
+  const _ptB = new THREE.Vector3();
+  const _tanTmp = new THREE.Vector3();
+
   const computePointAtArc = (arcLen: number, out: THREE.Vector3): THREE.Vector3 => {
     const theta = arcLen / GALACTIC_RADIUS;
     const sinT = Math.sin(theta);
-    const oneMinusCos = 1 - Math.cos(theta);
+    const cosT = Math.cos(theta);
+    // Non-circular radial epicycle (±14%) + vertical sinusoidal bobbing (±34 units, 3.5 waves/rev)
+    const r = GALACTIC_RADIUS * (1.0 + 0.14 * Math.sin(theta * 1.65));
+    const zBob = 34.0 * Math.sin(theta * 3.5);
     out.set(
-      T0.x * GALACTIC_RADIUS * sinT + N0.x * GALACTIC_RADIUS * oneMinusCos,
-      T0.y * GALACTIC_RADIUS * sinT + N0.y * GALACTIC_RADIUS * oneMinusCos,
-      T0.z * GALACTIC_RADIUS * sinT + N0.z * GALACTIC_RADIUS * oneMinusCos,
+      _corePosMath.x + T0.x * (r * sinT) - N0.x * (r * cosT) + B0.x * zBob,
+      _corePosMath.y + T0.y * (r * sinT) - N0.y * (r * cosT) + B0.y * zBob,
+      _corePosMath.z + T0.z * (r * sinT) - N0.z * (r * cosT) + B0.z * zBob,
     );
     return out;
   };
 
-  // Instantaneous forward unit tangent along the curved orbit around Sagittarius A*
+  // Exact instantaneous 3D forward tangent along the undulating non-circular wave path
   const computeTangentAtArc = (arcLen: number, out: THREE.Vector3): THREE.Vector3 => {
-    const theta = arcLen / GALACTIC_RADIUS;
-    const cosT = Math.cos(theta);
-    const sinT = Math.sin(theta);
-    out.set(
-      T0.x * cosT + N0.x * sinT,
-      T0.y * cosT + N0.y * sinT,
-      T0.z * cosT + N0.z * sinT,
-    ).normalize();
+    const eps = 0.6;
+    computePointAtArc(arcLen - eps, _ptA);
+    computePointAtArc(arcLen + eps, _ptB);
+    out.subVectors(_ptB, _ptA);
+    if (out.lengthSq() < 1e-8) {
+      out.copy(T0);
+    } else {
+      out.normalize();
+    }
     return out;
   };
 
-  // Instantaneous inward radial normal pointing straight to Sagittarius A*
+  // Instantaneous inward normal pointing radially toward Sagittarius A* (orthogonalized to 3D tangent)
   const computeNormalAtArc = (arcLen: number, out: THREE.Vector3): THREE.Vector3 => {
-    const theta = arcLen / GALACTIC_RADIUS;
-    const cosT = Math.cos(theta);
-    const sinT = Math.sin(theta);
-    out.set(
-      N0.x * cosT - T0.x * sinT,
-      N0.y * cosT - T0.y * sinT,
-      N0.z * cosT - T0.z * sinT,
-    ).normalize();
+    computePointAtArc(arcLen, _ptA);
+    computeTangentAtArc(arcLen, _tanTmp);
+    out.subVectors(_corePosMath, _ptA);
+    const proj = out.dot(_tanTmp);
+    out.addScaledVector(_tanTmp, -proj);
+    if (out.lengthSq() < 1e-8) {
+      out.copy(N0);
+    } else {
+      out.normalize();
+    }
     return out;
   };
 
@@ -3022,7 +3066,11 @@ export function createSolarHelicalMotionGroup(
   coreSprite.scale.set(175, 175, 1);
   sgrAGroup.add(coreSprite);
 
-  // 1f. Swirling 4-Arm Milky Way Spiral Galaxy Disk (6,000 stars + 44 nebula knots rotating around Sagittarius A*!)
+  // 1f. GPU-ACCELERATED BUTTERFLY-FLAPPING 4-ARM MILKY WAY SPIRAL GALAXY
+  //     Zero square boxes! Combines:
+  //     (1) Continuous volumetric 4-arm logarithmic spiral plasma/dust GLSL disk (8,640 quads)
+  //         warping & flapping like real Milky Way butterfly wings (Gaia S-warp + m=2 flap!)
+  //     (2) 24,000 GPU-shader smooth circular Airy-disk stars riding the exact same butterfly wave!
   let seed = 4291337;
   const nextRand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -3032,117 +3080,204 @@ export function createSolarHelicalMotionGroup(
   const milkyWaySpiralGroup = new THREE.Group();
   sgrAGroup.add(milkyWaySpiralGroup);
 
-  const GALAXY_STARS = 6000;
+  // High-resolution polar ring mesh for silky continuous spiral arms + butterfly wing flexing
+  const mwDiskGeo = new THREE.RingGeometry(50, 420, 180, 48);
+  mwDiskGeo.rotateX(Math.PI / 2);
+  const milkyWayDiskMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      varying float vRadius;
+      varying float vAngle;
+      void main() {
+        vec3 pos = position;
+        float r = length(pos.xz);
+        float angle = atan(pos.z, pos.x);
+        // Real Gaia Milky Way S-warp + animated butterfly-wing galactic flapping!
+        float warpMask = smoothstep(50.0, 395.0, r);
+        float butterfly = cos(2.0 * angle - uTime * 0.22) * sin(uTime * 0.88) * 44.0;
+        float sWarp = sin(angle - uTime * 0.16) * 24.0;
+        float ripple = sin(r * 0.036 - uTime * 1.15) * 7.5;
+        pos.y += (butterfly + sWarp + ripple) * warpMask * warpMask;
+        vRadius = r;
+        vAngle = angle;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying float vRadius;
+      varying float vAngle;
+      void main() {
+        float rNorm = clamp((vRadius - 50.0) / 370.0, 0.0, 1.0);
+        // Smooth logarithmic 4-arm Milky Way spiral structure (Perseus, Scutum-Centaurus, Norma, Sagittarius)
+        float logR = log(max(1.0, vRadius / 50.0));
+        float spiralPhase = 4.0 * (vAngle - logR * 3.15);
+        float majorArm = pow(0.5 + 0.5 * cos(spiralPhase), 2.1);
+        float subArm = pow(0.5 + 0.5 * cos(spiralPhase * 2.0 + 1.15 + sin(vRadius * 0.045) * 1.3), 2.6) * 0.45;
+        // Organic cosmic dust lanes & flocculent wispy star-cloud texture
+        float wisp = 0.62 + 0.38 * sin(vAngle * 7.0 - vRadius * 0.055 + cos(vAngle * 3.0 + vRadius * 0.024) * 2.1);
+        float dustRift = smoothstep(-0.35, 0.55, sin(spiralPhase + 1.55 + sin(vRadius * 0.06) * 0.9));
+        float barGlow = exp(-rNorm * 4.4) * (0.65 + 0.35 * cos(2.0 * vAngle));
+
+        float radialEnv = smoothstep(0.0, 0.11, rNorm) * pow(1.0 - rNorm, 1.32);
+        float density = (barGlow * 0.85 + (majorArm + subArm) * wisp * (0.58 + 0.42 * dustRift)) * radialEnv;
+
+        vec3 coreGold = vec3(1.0, 0.82, 0.48);
+        vec3 midCyan = vec3(0.42, 0.74, 1.0);
+        vec3 outerViolet = vec3(0.56, 0.42, 0.96);
+        vec3 h2Rose = vec3(0.95, 0.42, 0.68);
+
+        vec3 col = mix(coreGold, midCyan, smoothstep(0.06, 0.44, rNorm));
+        col = mix(col, outerViolet, smoothstep(0.45, 0.92, rNorm));
+        float knot = smoothstep(0.76, 0.98, sin(vAngle * 11.0 + vRadius * 0.09) * majorArm);
+        col = mix(col, h2Rose, knot * 0.42 * (1.0 - rNorm * 0.5));
+
+        float alpha = clamp(density * 0.42, 0.0, 0.52);
+        if (alpha < 0.006) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const milkyWayDiskMesh = new THREE.Mesh(mwDiskGeo, milkyWayDiskMat);
+  milkyWayDiskMesh.frustumCulled = false;
+  milkyWayDiskMesh.renderOrder = 1;
+  milkyWaySpiralGroup.add(milkyWayDiskMesh);
+
+  // 24,000 silky round GPU-shader stars riding the EXACT same butterfly-wing galactic warp!
+  const GALAXY_STARS = 24000;
   const galStarPos = new Float32Array(GALAXY_STARS * 3);
   const galStarCol = new Float32Array(GALAXY_STARS * 3);
+  const galStarSize = new Float32Array(GALAXY_STARS);
+  const galStarPhase = new Float32Array(GALAXY_STARS);
   const galArmWarm = new THREE.Color('#fde68a');
   const galArmAmber = new THREE.Color('#fb923c');
+  const galArmWhite = new THREE.Color('#f8fafc');
   const galArmBlue = new THREE.Color('#7dd3fc');
   const galArmViolet = new THREE.Color('#a78bfa');
   const galArmPink = new THREE.Color('#f472b6');
 
   for (let i = 0; i < GALAXY_STARS; i++) {
     const arm = i % 4;
-    const tR = Math.pow(nextRand(), 0.88);
-    const radius = 56 + tR * 355;
-    const baseAngle = (arm / 4) * Math.PI * 2 + radius * 0.0155;
-    const spread = (nextRand() - 0.5) * (0.48 + tR * 0.58);
+    const tR = Math.pow(nextRand(), 0.85);
+    const radius = 52 + tR * 365;
+    // Match exact logarithmic spiral equation of milkyWayDiskMat!
+    const logR = Math.log(Math.max(1.0, radius / 50.0));
+    const baseAngle = (arm / 4) * Math.PI * 2 + logR * 3.15;
+    // Tighter Gaussian-like star distribution around each spiral arm
+    const gauss = (nextRand() + nextRand() + nextRand() - 1.5) * 0.68;
+    const spread = gauss * (0.38 + tR * 0.46);
     const theta = baseAngle + spread;
-    const thickness = (nextRand() - 0.5) * (24 * (1 - tR * 0.62) + 8);
+    const thickness = (nextRand() + nextRand() - 1.0) * (18 * (1 - tR * 0.62) + 5.5);
 
     galStarPos[i * 3 + 0] = Math.cos(theta) * radius;
     galStarPos[i * 3 + 1] = thickness;
     galStarPos[i * 3 + 2] = Math.sin(theta) * radius;
 
-    if (tR < 0.25) {
+    if (tR < 0.24) {
       _cTmp.copy(galArmWarm).lerp(galArmAmber, nextRand() * 0.55);
-    } else if (i % 13 === 0) {
+    } else if (i % 19 === 0) {
       _cTmp.copy(galArmPink);
+    } else if (i % 5 === 0) {
+      _cTmp.copy(galArmWhite);
     } else {
-      _cTmp.copy(galArmBlue).lerp(galArmViolet, tR * 0.65);
+      _cTmp.copy(galArmBlue).lerp(galArmViolet, tR * 0.62);
     }
-    const bright = (0.42 + nextRand() * 0.58) * (1.0 - tR * 0.25);
+    const bright = (0.38 + nextRand() * 0.62) * (1.0 - tR * 0.22);
     galStarCol[i * 3 + 0] = _cTmp.r * bright;
     galStarCol[i * 3 + 1] = _cTmp.g * bright;
     galStarCol[i * 3 + 2] = _cTmp.b * bright;
+
+    // Power-law stellar sizes: mostly fine pinpoint stardust + occasional bright OB supergiants
+    const big = nextRand();
+    galStarSize[i] = big > 0.96 ? 4.4 + nextRand() * 2.4 : 1.3 + Math.pow(big, 2.2) * 2.6;
+    galStarPhase[i] = nextRand() * Math.PI * 2;
   }
 
   const galStarGeo = new THREE.BufferGeometry();
   galStarGeo.setAttribute('position', new THREE.BufferAttribute(galStarPos, 3));
-  galStarGeo.setAttribute('color', new THREE.BufferAttribute(galStarCol, 3));
-  const galStarPoints = new THREE.Points(
-    galStarGeo,
-    new THREE.PointsMaterial({
-      size: 3.1,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.88,
-      sizeAttenuation: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    }),
-  );
+  galStarGeo.setAttribute('aColor', new THREE.BufferAttribute(galStarCol, 3));
+  galStarGeo.setAttribute('aSize', new THREE.BufferAttribute(galStarSize, 1));
+  galStarGeo.setAttribute('aPhase', new THREE.BufferAttribute(galStarPhase, 1));
+
+  const galStarMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      attribute vec3 aColor;
+      attribute float aSize;
+      attribute float aPhase;
+      varying vec3 vColor;
+      varying float vTwinkle;
+      void main() {
+        vec3 pos = position;
+        float r = length(pos.xz);
+        float angle = atan(pos.z, pos.x);
+        // Exact synchronized Milky Way butterfly-wing flapping warp!
+        float warpMask = smoothstep(50.0, 395.0, r);
+        float butterfly = cos(2.0 * angle - uTime * 0.22) * sin(uTime * 0.88) * 44.0;
+        float sWarp = sin(angle - uTime * 0.16) * 24.0;
+        float ripple = sin(r * 0.036 - uTime * 1.15) * 7.5;
+        pos.y += (butterfly + sWarp + ripple) * warpMask * warpMask;
+
+        vColor = aColor;
+        vTwinkle = 0.82 + 0.18 * sin(uTime * 2.4 + aPhase);
+        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+        gl_PointSize = clamp(aSize * (340.0 / max(24.0, -mvPos.z)), 1.2, 11.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vTwinkle;
+      void main() {
+        // Pure analytic circular Airy-disk star — ZERO square edges possible!
+        vec2 uv = gl_PointCoord * 2.0 - 1.0;
+        float d2 = dot(uv, uv);
+        if (d2 > 1.0) discard;
+        float core = exp(-d2 * 10.5);
+        float halo = exp(-d2 * 3.0) * 0.34;
+        float alpha = clamp((core + halo) * vTwinkle, 0.0, 1.0);
+        gl_FragColor = vec4(vColor * (1.0 + core * 0.5), alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const galStarPoints = new THREE.Points(galStarGeo, galStarMat);
   galStarPoints.frustumCulled = false;
+  galStarPoints.renderOrder = 2;
   milkyWaySpiralGroup.add(galStarPoints);
 
-  // Soft translucent spiral-arm nebula clouds around Sagittarius A*
-  const wispCanvas = document.createElement('canvas');
-  wispCanvas.width = 128;
-  wispCanvas.height = 128;
-  const wctx = wispCanvas.getContext('2d')!;
-  const wGrad = wctx.createRadialGradient(64, 64, 4, 64, 64, 64);
-  wGrad.addColorStop(0, 'rgba(224, 242, 254, 0.34)');
-  wGrad.addColorStop(0.45, 'rgba(99, 102, 241, 0.16)');
-  wGrad.addColorStop(1, 'rgba(4, 7, 14, 0)');
-  wctx.fillStyle = wGrad;
-  wctx.fillRect(0, 0, 128, 128);
-  const wispTex = new THREE.CanvasTexture(wispCanvas);
-  wispTex.colorSpace = THREE.SRGBColorSpace;
-
-  for (let i = 0; i < 44; i++) {
-    const arm = i % 4;
-    const tR = 0.12 + (i / 44) * 0.82;
-    const rad = 64 + tR * 295;
-    const theta = (arm / 4) * Math.PI * 2 + rad * 0.0155 + (nextRand() - 0.5) * 0.24;
-    const sp = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: wispTex,
-        color: tR < 0.3 ? 0xfbbf24 : i % 3 === 0 ? 0x38bdf8 : 0x818cf8,
-        transparent: true,
-        opacity: 0.2 + nextRand() * 0.14,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    sp.position.set(
-      Math.cos(theta) * rad,
-      (nextRand() - 0.5) * 18,
-      Math.sin(theta) * rad,
-    );
-    const sc = 52 + nextRand() * 72;
-    sp.scale.set(sc, sc * 0.72, 1);
-    milkyWaySpiralGroup.add(sp);
-  }
-
   // =========================================================================
-  // 2. STATIONARY GALACTIC ORBITAL HIGHWAY & 360° MILEPOST GATE RINGS AROUND SAGITTARIUS A*
+  // 2. NON-CIRCULAR UNDULATING 3D GALACTIC WAVE HIGHWAY & MILEPOST GATES
   // =========================================================================
   const galacticRailPts: THREE.Vector3[] = [];
-  const railSteps = 256;
+  const railSteps = 440;
   const fullCircumference = Math.PI * 2 * GALACTIC_RADIUS;
+  const railTotalArc = fullCircumference * 1.65; // Show 1.65 non-closing rosette-wave revolutions!
   for (let i = 0; i <= railSteps; i++) {
-    const arc = (i / railSteps) * fullCircumference;
+    const arc = (i / railSteps) * railTotalArc;
     galacticRailPts.push(computePointAtArc(arc, new THREE.Vector3()));
   }
-  const galacticRailCurve = new THREE.CatmullRomCurve3(galacticRailPts, true);
+  const galacticRailCurve = new THREE.CatmullRomCurve3(galacticRailPts, false);
   const galacticRailMesh = new THREE.Mesh(
-    new THREE.TubeGeometry(galacticRailCurve, 260, 0.72, 6, true),
+    new THREE.TubeGeometry(galacticRailCurve, 440, 0.52, 6, false),
     new THREE.MeshBasicMaterial({
       color: 0xfbbf24,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.34,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -3151,12 +3286,12 @@ export function createSolarHelicalMotionGroup(
   galacticRailMesh.frustumCulled = false;
   group.add(galacticRailMesh);
 
-  // 36 Stationary Galactic Milepost Gate Rings spaced every 10° all 360° around Sagittarius A*
-  const markerGeo = new THREE.RingGeometry(8.2, 9.2, 40);
+  // 44 Stationary Galactic Milepost Gate Rings riding the true undulating 3D wave path!
+  const markerGeo = new THREE.RingGeometry(8.2, 9.1, 40);
   const markerMat = new THREE.MeshBasicMaterial({
     color: 0xfde68a,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.36,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -3165,8 +3300,8 @@ export function createSolarHelicalMotionGroup(
   const _mPos = new THREE.Vector3();
   const _mTan = new THREE.Vector3();
   const _zAxis = new THREE.Vector3(0, 0, 1);
-  for (let k = 0; k < 36; k++) {
-    const arc = (k / 36) * fullCircumference;
+  for (let k = 0; k < 44; k++) {
+    const arc = (k / 44) * railTotalArc;
     computePointAtArc(arc, _mPos);
     computeTangentAtArc(arc, _mTan);
     const ring = new THREE.Mesh(markerGeo, markerMat);
@@ -3176,10 +3311,11 @@ export function createSolarHelicalMotionGroup(
     group.add(ring);
   }
 
-  // 2,400 Stationary Local 3D Interstellar Stars + 540 Cosmic Speed-Streaks all 360° around the orbit!
-  const LOCAL_STAR_COUNT = 2400;
+  // 4,200 Smooth Circular Local 3D Interstellar Stars (analytic round ShaderMaterial — ZERO squares!)
+  const LOCAL_STAR_COUNT = 4200;
   const localStarPos = new Float32Array(LOCAL_STAR_COUNT * 3);
   const localStarCol = new Float32Array(LOCAL_STAR_COUNT * 3);
+  const localStarSize = new Float32Array(LOCAL_STAR_COUNT);
   const starPalette = [
     new THREE.Color('#ffffff'),
     new THREE.Color('#bae6fd'),
@@ -3193,36 +3329,56 @@ export function createSolarHelicalMotionGroup(
   const _sBinorm = new THREE.Vector3();
 
   for (let i = 0; i < LOCAL_STAR_COUNT; i++) {
-    const arc = nextRand() * fullCircumference;
+    const arc = nextRand() * railTotalArc;
     computePointAtArc(arc, _sCenter);
     computeTangentAtArc(arc, _sTan);
     computeNormalAtArc(arc, _sNorm);
     _sBinorm.crossVectors(_sTan, _sNorm).normalize();
 
     const angle = nextRand() * Math.PI * 2;
-    const rad = 16 + Math.pow(nextRand(), 0.78) * 185;
+    const rad = 16 + Math.pow(nextRand(), 0.78) * 195;
     localStarPos[i * 3 + 0] = _sCenter.x + (_sNorm.x * Math.cos(angle) + _sBinorm.x * Math.sin(angle)) * rad;
     localStarPos[i * 3 + 1] = _sCenter.y + (_sNorm.y * Math.cos(angle) + _sBinorm.y * Math.sin(angle)) * rad;
     localStarPos[i * 3 + 2] = _sCenter.z + (_sNorm.z * Math.cos(angle) + _sBinorm.z * Math.sin(angle)) * rad;
 
     const c = starPalette[i % starPalette.length];
-    const bright = 0.58 + nextRand() * 0.42;
+    const bright = 0.56 + nextRand() * 0.44;
     localStarCol[i * 3 + 0] = c.r * bright;
     localStarCol[i * 3 + 1] = c.g * bright;
     localStarCol[i * 3 + 2] = c.b * bright;
+    localStarSize[i] = 1.6 + Math.pow(nextRand(), 2.0) * 3.4;
   }
 
   const localStarGeo = new THREE.BufferGeometry();
   localStarGeo.setAttribute('position', new THREE.BufferAttribute(localStarPos, 3));
-  localStarGeo.setAttribute('color', new THREE.BufferAttribute(localStarCol, 3));
+  localStarGeo.setAttribute('aColor', new THREE.BufferAttribute(localStarCol, 3));
+  localStarGeo.setAttribute('aSize', new THREE.BufferAttribute(localStarSize, 1));
   const localStars = new THREE.Points(
     localStarGeo,
-    new THREE.PointsMaterial({
-      size: 2.6,
-      vertexColors: true,
+    new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute vec3 aColor;
+        attribute float aSize;
+        varying vec3 vColor;
+        void main() {
+          vColor = aColor;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * (280.0 / max(20.0, -mvPos.z)), 1.3, 9.5);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        void main() {
+          vec2 uv = gl_PointCoord * 2.0 - 1.0;
+          float d2 = dot(uv, uv);
+          if (d2 > 1.0) discard;
+          float core = exp(-d2 * 11.0);
+          float halo = exp(-d2 * 3.2) * 0.3;
+          gl_FragColor = vec4(vColor, clamp(core + halo, 0.0, 1.0));
+        }
+      `,
       transparent: true,
-      opacity: 0.9,
-      sizeAttenuation: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -3231,12 +3387,12 @@ export function createSolarHelicalMotionGroup(
   localStars.frustumCulled = false;
   group.add(localStars);
 
-  // 540 stationary 3D speed-streaks all 360° around the orbital corridor for blazing velocity feel
-  const STREAK_COUNT = 540;
+  // 640 stationary 3D speed-streaks along the entire 1.65-rev undulating corridor for blazing velocity feel
+  const STREAK_COUNT = 640;
   const streakPos = new Float32Array(STREAK_COUNT * 6);
   const streakCol = new Float32Array(STREAK_COUNT * 6);
   for (let i = 0; i < STREAK_COUNT; i++) {
-    const arc = nextRand() * fullCircumference;
+    const arc = nextRand() * railTotalArc;
     computePointAtArc(arc, _sCenter);
     computeTangentAtArc(arc, _sTan);
     computeNormalAtArc(arc, _sNorm);
@@ -3494,11 +3650,13 @@ export function createSolarHelicalMotionGroup(
     elapsed += dt;
     corona.update(dt);
 
-    // Animate Sagittarius A* accretion disk, photon ring, gravitational lensing & spiral galaxy!
+    // Animate Sagittarius A* accretion disk, photon ring, gravitational lensing & butterfly-flapping Milky Way!
     photonRingMat.uniforms.uTime.value = elapsed;
     accretionDiskMat.uniforms.uTime.value = elapsed;
     lensingArchMat.uniforms.uTime.value = elapsed;
     polarJetMat.uniforms.uTime.value = elapsed;
+    milkyWayDiskMat.uniforms.uTime.value = elapsed;
+    galStarMat.uniforms.uTime.value = elapsed;
     milkyWaySpiralGroup.rotation.y = elapsed * 0.085;
 
     const rawBloom = Math.min(1, elapsed / 1.35);

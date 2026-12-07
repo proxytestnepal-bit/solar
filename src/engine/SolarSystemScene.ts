@@ -49,6 +49,7 @@ import {
   createMilkyWayBackdrop,
   createPressureCrusherGroup,
   createRetrogradeSpinGroup,
+  createRoundStarSpriteTexture,
   createSolarCoronaFlares,
   createSolarHelicalMotionGroup,
   createSpiralGalaxyBackdrop,
@@ -1360,11 +1361,14 @@ export class SolarSystemScene {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
     const mat = new THREE.PointsMaterial({
-      size: 2.6,
+      size: 4.4,
+      map: createRoundStarSpriteTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.92,
+      alphaTest: 0.01,
       sizeAttenuation: true,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
 
