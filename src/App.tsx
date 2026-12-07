@@ -510,6 +510,7 @@ export default function App() {
         elevationOffsetRatio: shot.elevationOffsetRatio,
         orbitDriftRadPerSec: shot.orbitDriftRadPerSec,
         sunRelativeAzimuthRad: shot.sunRelativeAzimuthRad,
+        helicalCameraPreset: shot.helicalCameraPreset,
       });
 
       speakShotScript(shot.spokenScript || shot.narrative);
@@ -1211,6 +1212,7 @@ export default function App() {
         elevationOffsetRatio: shot.elevationOffsetRatio,
         orbitDriftRadPerSec: shot.orbitDriftRadPerSec,
         sunRelativeAzimuthRad: shot.sunRelativeAzimuthRad,
+        helicalCameraPreset: shot.helicalCameraPreset,
       });
     };
 

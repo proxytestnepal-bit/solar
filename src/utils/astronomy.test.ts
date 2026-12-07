@@ -686,11 +686,22 @@ test('Chapter 4 (How the Solar System Actually Moves) is visual-only, uses solar
     'Visual-only helical chapter must have empty spokenScript across all shots',
   );
 
-  // Must transition from flat plane into the 3D solar-helical galactic vortex
+  // Must transition from flat plane into the 3D solar-helical galactic vortex with all 6 bespoke tracking cameras
   assert.ok(
     ch.shots.some((s) => s.visualEffect === 'solar-helical'),
     'Must use solar-helical 3D VFX mode',
   );
+  const presets = ch.shots.map((s) => s.helicalCameraPreset).filter(Boolean);
+  assert.deepEqual(presets, [
+    'watch-launch',
+    'bowshock-lead',
+    'earth-moon-track',
+    'saturn-jupiter-flyby',
+    'vortex-tunnel',
+    'galactic-pullback',
+  ]);
+  const totalSec = ch.shots.reduce((acc, s) => acc + s.durationSec, 0);
+  assert.equal(totalSec, 60);
 
   // Every body in the Sol system must be included in alwaysDetailedBodyIds for full-detail rendering
   const sol = getStarSystemById('sol');

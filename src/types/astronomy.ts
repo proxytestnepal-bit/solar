@@ -137,6 +137,14 @@ export type VisualEffectMode =
   | 'mars-ice-water'
   | 'solar-helical';
 
+export type HelicalCameraPreset =
+  | 'watch-launch'
+  | 'bowshock-lead'
+  | 'earth-moon-track'
+  | 'saturn-jupiter-flyby'
+  | 'vortex-tunnel'
+  | 'galactic-pullback';
+
 export type CaptionStyle = 'motion-graphics' | 'viral' | 'documentary' | 'none';
 
 export type SceneDetailMode = 'relevant' | 'focus' | 'all';
@@ -195,6 +203,8 @@ export interface ChapterShot {
   sunRelativeAzimuthRad?: number;
   timeScale: number; // simulation orbital speed multiplier during shot
   visualEffect?: VisualEffectMode;
+  /** Optional bespoke moving-Sun tracking camera choreography preset for solar-helical shots */
+  helicalCameraPreset?: HelicalCameraPreset;
   /** Optional spoken cue phrase used to lock this shot's exact start time to word-level TTS timestamps */
   syncCuePhrase?: string;
   /** Optional high-yield GK & competitive exam summary card shown cleanly over the 3D scene & baked into video exports */
