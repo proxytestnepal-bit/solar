@@ -1302,7 +1302,7 @@ export const CHAPTERS: Chapter[] = [
     subtitle: 'Pure 3D Visuals · Fast Orbit Around Sagittarius A* · Ultra-Bright 3D Planetary Corkscrew Vortex · Moon & Titan Double-Helices',
     systemId: 'sol',
     category: 'Visual Cinema Showcase',
-    estimatedSeconds: 60,
+    estimatedSeconds: 61,
     defaultMusicTrack: 'none',
     defaultCaptionStyle: 'none',
     alwaysDetailedBodyIds: [
@@ -1466,7 +1466,7 @@ export const CHAPTERS: Chapter[] = [
         narrative: '',
         spokenScript: '',
         keyFact: 'Watched from directly above Sagittarius A*, the blazing Sun whips the entire Solar System around the supermassive black hole.',
-        durationSec: 9.0,
+        durationSec: 10.0,
         pace: 'slow',
         orbitDriftRadPerSec: 0.07,
         elevationOffsetRatio: 0.22,

@@ -622,22 +622,49 @@ export function createMilkyWayBackdrop(): THREE.Mesh {
     ctx.restore();
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
+  const fallbackTexture = new THREE.CanvasTexture(canvas);
+  fallbackTexture.colorSpace = THREE.SRGBColorSpace;
+  fallbackTexture.wrapS = THREE.RepeatWrapping;
+  fallbackTexture.wrapT = THREE.ClampToEdgeWrapping;
 
-  const geo = new THREE.SphereGeometry(950, 32, 24);
+  const geo = new THREE.SphereGeometry(3400, 64, 48);
   const mat = new THREE.MeshBasicMaterial({
-    map: texture,
+    map: fallbackTexture,
+    color: new THREE.Color(0xdbe8ff),
     side: THREE.BackSide,
-    transparent: true,
-    opacity: 0.94,
+    transparent: false,
     depthWrite: false,
+    fog: false,
   });
 
+  // Load the high-resolution astrophotography Milky Way panorama far in the background
+  const loader = new THREE.TextureLoader();
+  loader.load(
+    '/src/assets/images/milky_way_panorama_1796649708422.jpg',
+    (photoTex) => {
+      photoTex.colorSpace = THREE.SRGBColorSpace;
+      photoTex.wrapS = THREE.RepeatWrapping;
+      photoTex.wrapT = THREE.ClampToEdgeWrapping;
+      photoTex.minFilter = THREE.LinearMipmapLinearFilter;
+      photoTex.magFilter = THREE.LinearFilter;
+      photoTex.anisotropy = 8;
+      photoTex.needsUpdate = true;
+      mat.map = photoTex;
+      mat.color.setHex(0xffffff);
+      mat.needsUpdate = true;
+      fallbackTexture.dispose();
+    },
+    undefined,
+    () => {
+      // Keep procedural Milky Way canvas texture cleanly if image fails to load
+    },
+  );
+
   const dome = new THREE.Mesh(geo, mat);
-  dome.rotation.y = 0.65;
+  dome.renderOrder = -10;
+  dome.frustumCulled = false;
+  // Tilt the Milky Way galactic band naturally across the deep-space sky
+  dome.rotation.set(0.36, 0.72, -0.44);
   return dome;
 }
 
@@ -2409,10 +2436,11 @@ interface HelicalRibbonRuntime {
 }
 
 /**
- * Helper: creates a dual-layer helical trail visual with zero per-frame allocations:
- * 1. Wide crossed-plane (X-section) volumetric glowing ribbon (toneMapped: false)
- * 2. Crisp razor-sharp centerline THREE.Line spine (toneMapped: false) guaranteed
- *    >= 1px screen width even from 500+ units away in the wide Sagittarius A* panorama!
+ * Helper: creates ONE sleek, richly-colored orbital trajectory line passing through
+ * the exact center of each planetary body (zero flat white planes!):
+ * 1. Ultra-slim Gaussian-falloff radial glow thread (NormalBlending + toneMapped: false)
+ *    whose opacity smoothly vanishes before the strip edge -> reads as a single round laser line!
+ * 2. Crisp pure-color centerline THREE.Line spine guaranteed >= 1px even from 500 units away!
  */
 function createCrossedRibbonMesh(segments: number): {
   mesh: THREE.Mesh;
@@ -2422,12 +2450,30 @@ function createCrossedRibbonMesh(segments: number): {
   spinePositions: Float32Array;
   spineColors: Float32Array;
 } {
-  // 2 orthogonal ribbon strips (A & B), each with 2 vertices per sample -> 4 vertices per sample
+  // 2 orthogonal slim strips (A & B) with radial edge coordinate aCross in [-1, +1]
   const vertsPerSample = 4;
   const vertexCount = (segments + 1) * vertsPerSample;
   const positions = new Float32Array(vertexCount * 3);
   const colors = new Float32Array(vertexCount * 3);
+  const crossAttr = new Float32Array(vertexCount);
+  const alphaAttr = new Float32Array(vertexCount);
   const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const base = i * 4;
+    crossAttr[base + 0] = -1;
+    crossAttr[base + 1] = 1;
+    crossAttr[base + 2] = -1;
+    crossAttr[base + 3] = 1;
+
+    const u = i / Math.max(1, segments);
+    const tailFeather = u > 0.92 ? Math.max(0.04, (1 - u) / 0.08) : 1.0;
+    const longitudinalAlpha = (0.38 + 0.62 * Math.pow(1 - u, 0.58)) * tailFeather;
+    alphaAttr[base + 0] = longitudinalAlpha;
+    alphaAttr[base + 1] = longitudinalAlpha;
+    alphaAttr[base + 2] = longitudinalAlpha;
+    alphaAttr[base + 3] = longitudinalAlpha;
+  }
 
   for (let i = 0; i < segments; i++) {
     const a0 = i * 4;
@@ -2448,13 +2494,42 @@ function createCrossedRibbonMesh(segments: number): {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aCross', new THREE.BufferAttribute(crossAttr, 1));
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphaAttr, 1));
   geo.setIndex(indices);
 
-  const mat = new THREE.MeshBasicMaterial({
-    vertexColors: true,
+  // Smooth Gaussian radial falloff + NormalBlending => crisp round colored line, ZERO flat white planes!
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: `
+      attribute vec3 color;
+      attribute float aCross;
+      attribute float aAlpha;
+      varying vec3 vColor;
+      varying float vCross;
+      varying float vAlpha;
+      void main() {
+        vColor = color;
+        vCross = aCross;
+        vAlpha = aAlpha;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vCross;
+      varying float vAlpha;
+      void main() {
+        float d = abs(vCross);
+        // Tight luminous core right along the body centerline + soft edge-free halo
+        float core = exp(-d * d * 14.0);
+        float halo = exp(-d * d * 3.8) * 0.32;
+        float alpha = clamp((core + halo) * vAlpha, 0.0, 0.94);
+        if (alpha < 0.015) discard;
+        gl_FragColor = vec4(vColor, alpha);
+      }
+    `,
     transparent: true,
-    opacity: 1.0,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     toneMapped: false,
@@ -2464,7 +2539,7 @@ function createCrossedRibbonMesh(segments: number): {
   mesh.frustumCulled = false;
   mesh.renderOrder = 5;
 
-  // Paired razor-sharp bright neon centerline spine (visible at EVERY distance)
+  // Paired razor-sharp pure-color centerline THREE.Line spine passing through exact body center
   const spinePositions = new Float32Array((segments + 1) * 3);
   const spineColors = new Float32Array((segments + 1) * 3);
   const spineGeo = new THREE.BufferGeometry();
@@ -2474,7 +2549,7 @@ function createCrossedRibbonMesh(segments: number): {
   const spineMat = new THREE.LineBasicMaterial({
     vertexColors: true,
     transparent: true,
-    opacity: 1.0,
+    opacity: 0.96,
     blending: THREE.NormalBlending,
     depthWrite: false,
     toneMapped: false,
@@ -2637,21 +2712,20 @@ export function createSolarHelicalMotionGroup(
       _sideB.crossVectors(_tan, _sideA).normalize();
 
       const u = i / Math.max(1, n - 1);
-      // Keep tails bold (>= 46% width) so every loop of the spiral stays unmistakably thick!
-      const width = baseHalfWidth * (0.46 + 0.54 * Math.pow(1 - u, taperPower));
+      // Slim, uniform laser-thread radius (gentle taper so it reads as ONE crisp centerline!)
+      const width = baseHalfWidth * (0.62 + 0.38 * Math.pow(1 - u, taperPower));
 
       if (u < 0.14) {
         _cTmp.copy(headColor).lerp(midColor, u / 0.14);
       } else {
         _cTmp.copy(midColor).lerp(tailColor, (u - 0.14) / 0.86);
       }
-      // Smooth luminous floor (0.34 -> 1.0) + gentle final 6% tail feather so full multi-loop spirals blaze brightly!
-      const tailFeather = u > 0.92 ? Math.max(0.05, (1 - u) / 0.08) : 1.0;
-      const fade =
-        (0.36 + 0.64 * Math.pow(1 - u, 0.62)) * (u < 0.12 ? headBoost : 1.0) * tailFeather;
-      const r = Math.min(1.6, _cTmp.r * fade);
-      const g = Math.min(1.6, _cTmp.g * fade);
-      const b = Math.min(1.6, _cTmp.b * fade);
+      // Rich, saturated planet color — NEVER overdriven to clipped flat white!
+      const tailFeather = u > 0.92 ? Math.max(0.06, (1 - u) / 0.08) : 1.0;
+      const lum = (0.58 + 0.42 * Math.pow(1 - u, 0.52)) * (u < 0.08 ? Math.min(1.12, headBoost) : 1.0);
+      const r = Math.min(1.0, _cTmp.r * lum);
+      const g = Math.min(1.0, _cTmp.g * lum);
+      const b = Math.min(1.0, _cTmp.b * lum);
 
       const baseIdx = i * 12;
       positions[baseIdx + 0] = p.x - _sideA.x * width;
@@ -2676,13 +2750,13 @@ export function createSolarHelicalMotionGroup(
         colors[baseIdx + v * 3 + 2] = b;
       }
 
-      // Crisp incandescent core centerline spine (white-tinted neon -> 100% readable at any distance!)
+      // Crisp pure-color centerline spine right through the exact center of the planet!
       const sIdx = i * 3;
       spinePositions[sIdx + 0] = p.x;
       spinePositions[sIdx + 1] = p.y;
       spinePositions[sIdx + 2] = p.z;
 
-      _cSpine.copy(_cTmp).lerp(_white, u < 0.25 ? 0.55 : 0.34);
+      _cSpine.copy(_cTmp).lerp(_white, u < 0.1 ? 0.14 : 0.04);
       const spineFade = (0.48 + 0.52 * Math.pow(1 - u, 0.5)) * tailFeather;
       spineColors[sIdx + 0] = Math.min(1.0, _cSpine.r * spineFade);
       spineColors[sIdx + 1] = Math.min(1.0, _cSpine.g * spineFade);
@@ -3342,8 +3416,9 @@ export function createSolarHelicalMotionGroup(
   }
 
   // =========================================================================
-  // 5. ULTRA-VISIBLE DUAL-LAYER 3D HELICAL CORKSCREW TRAILS (11 BODIES)
-  //    Wide toneMapped:false volumetric ribbons + razor-sharp neon centerline spines!
+  // 5. SLEEK SINGLE-CENTERLINE 3D HELICAL ORBIT LINES (11 BODIES)
+  //    One crisp, rich-colored trajectory line passing directly through each body's center
+  //    (uniform slender thickness — never wide flat white planes!)
   // =========================================================================
   const RIBBON_CONFIGS: {
     id: string;
@@ -3354,17 +3429,17 @@ export function createSolarHelicalMotionGroup(
     tailHex: string;
     segments: number;
   }[] = [
-    { id: 'mercury', trailSimSpan: 120, halfWidth: 1.05, headHex: '#ffffff', midHex: '#f1f5f9', tailHex: '#94a3b8', segments: 240 },
-    { id: 'venus', trailSimSpan: 155, halfWidth: 1.38, headHex: '#fefce8', midHex: '#fde047', tailHex: '#f59e0b', segments: 260 },
-    { id: 'earth', trailSimSpan: 195, halfWidth: 1.72, headHex: '#ffffff', midHex: '#38bdf8', tailHex: '#2563eb', segments: 280 },
-    { id: 'moon', trailSimSpan: 65, halfWidth: 0.62, headHex: '#ffffff', midHex: '#e2e8f0', tailHex: '#94a3b8', segments: 220 },
-    { id: 'mars', trailSimSpan: 215, halfWidth: 1.48, headHex: '#ffedd5', midHex: '#fb923c', tailHex: '#ea580c', segments: 260 },
-    { id: 'jupiter', trailSimSpan: 260, halfWidth: 2.35, headHex: '#fef9c3', midHex: '#fbbf24', tailHex: '#d97706', segments: 260 },
-    { id: 'saturn', trailSimSpan: 285, halfWidth: 2.15, headHex: '#fefce8', midHex: '#facc15', tailHex: '#ca8a04', segments: 260 },
-    { id: 'titan', trailSimSpan: 75, halfWidth: 0.65, headHex: '#fef9c3', midHex: '#fbbf24', tailHex: '#d97706', segments: 180 },
-    { id: 'uranus', trailSimSpan: 300, halfWidth: 1.85, headHex: '#ecfeff', midHex: '#22d3ee', tailHex: '#06b6d4', segments: 220 },
-    { id: 'neptune', trailSimSpan: 310, halfWidth: 1.85, headHex: '#eff6ff', midHex: '#60a5fa', tailHex: '#2563eb', segments: 220 },
-    { id: 'pluto', trailSimSpan: 315, halfWidth: 1.25, headHex: '#faf5ff', midHex: '#d8b4fe', tailHex: '#9333ea', segments: 200 },
+    { id: 'mercury', trailSimSpan: 120, halfWidth: 0.44, headHex: '#e2e8f0', midHex: '#cbd5e1', tailHex: '#64748b', segments: 240 },
+    { id: 'venus', trailSimSpan: 155, halfWidth: 0.46, headHex: '#fde047', midHex: '#facc15', tailHex: '#d97706', segments: 260 },
+    { id: 'earth', trailSimSpan: 195, halfWidth: 0.5, headHex: '#7dd3fc', midHex: '#38bdf8', tailHex: '#1d4ed8', segments: 280 },
+    { id: 'moon', trailSimSpan: 65, halfWidth: 0.24, headHex: '#e2e8f0', midHex: '#cbd5e1', tailHex: '#64748b', segments: 220 },
+    { id: 'mars', trailSimSpan: 215, halfWidth: 0.48, headHex: '#fdba74', midHex: '#f97316', tailHex: '#c2410c', segments: 260 },
+    { id: 'jupiter', trailSimSpan: 260, halfWidth: 0.52, headHex: '#fcd34d', midHex: '#f59e0b', tailHex: '#b45309', segments: 260 },
+    { id: 'saturn', trailSimSpan: 285, halfWidth: 0.52, headHex: '#fef08a', midHex: '#eab308', tailHex: '#a16207', segments: 260 },
+    { id: 'titan', trailSimSpan: 75, halfWidth: 0.24, headHex: '#fcd34d', midHex: '#f59e0b', tailHex: '#b45309', segments: 180 },
+    { id: 'uranus', trailSimSpan: 300, halfWidth: 0.5, headHex: '#67e8f9', midHex: '#22d3ee', tailHex: '#0891b2', segments: 220 },
+    { id: 'neptune', trailSimSpan: 310, halfWidth: 0.5, headHex: '#93c5fd', midHex: '#3b82f6', tailHex: '#1d4ed8', segments: 220 },
+    { id: 'pluto', trailSimSpan: 315, halfWidth: 0.44, headHex: '#e9d5ff', midHex: '#c084fc', tailHex: '#7e22ce', segments: 200 },
   ];
 
   const ribbons: HelicalRibbonRuntime[] = [];
@@ -3400,11 +3475,11 @@ export function createSolarHelicalMotionGroup(
     );
   }
 
-  const sunWakeHead = new THREE.Color('#ffffff');
-  const sunWakeMid = new THREE.Color('#fde047');
+  const sunWakeHead = new THREE.Color('#fef08a');
+  const sunWakeMid = new THREE.Color('#fbbf24');
   const sunWakeTail = new THREE.Color('#ea580c');
-  const sunFutureHead = new THREE.Color('#fef9c3');
-  const sunFutureMid = new THREE.Color('#fbbf24');
+  const sunFutureHead = new THREE.Color('#fde68a');
+  const sunFutureMid = new THREE.Color('#f59e0b');
   const sunFutureTail = new THREE.Color('#38bdf8');
 
   const _sunPast = new THREE.Vector3();
@@ -3448,7 +3523,7 @@ export function createSolarHelicalMotionGroup(
         currentBloom * (0.42 + 0.22 * Math.sin(elapsed * 3.8 + i * 0.8));
     }
 
-    // 1. Update Sun's blazing wide golden trajectory wake wrapping around Sagittarius A*!
+    // 1. Update Sun's sleek golden centerline wake wrapping around Sagittarius A*!
     const wakeArcSpan = Math.min(currentArcLen + 18 * currentBloom, 940);
     for (let i = 0; i <= SUN_WAKE_SEGS; i++) {
       const f = i / SUN_WAKE_SEGS;
@@ -3460,19 +3535,19 @@ export function createSolarHelicalMotionGroup(
       sunWake.colors,
       sunWake.spinePositions,
       sunWake.spineColors,
-      3.35 * currentBloom,
+      0.85 * currentBloom,
       sunWakeHead,
       sunWakeMid,
       sunWakeTail,
       0.42,
-      1.55,
+      1.1,
     );
     (sunWake.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (sunWake.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
     (sunWake.spine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (sunWake.spine.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
 
-    // 2. Update Sun's glowing curved future orbital highway ahead of the moving Sun
+    // 2. Update Sun's slender curved future orbital path line ahead of the moving Sun
     const futureArcSpan = 220 * currentBloom;
     for (let i = 0; i <= SUN_FUTURE_SEGS; i++) {
       const f = i / SUN_FUTURE_SEGS;
@@ -3484,12 +3559,12 @@ export function createSolarHelicalMotionGroup(
       sunFuture.colors,
       sunFuture.spinePositions,
       sunFuture.spineColors,
-      1.15 * currentBloom,
+      0.38 * currentBloom,
       sunFutureHead,
       sunFutureMid,
       sunFutureTail,
       0.48,
-      1.15,
+      1.05,
     );
     (sunFuture.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (sunFuture.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;

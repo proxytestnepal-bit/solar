@@ -701,7 +701,7 @@ test('Chapter 4 (How the Solar System Actually Moves) is visual-only, uses solar
     'galactic-pullback',
   ]);
   const totalSec = ch.shots.reduce((acc, s) => acc + s.durationSec, 0);
-  assert.equal(totalSec, 60);
+  assert.equal(totalSec, 61);
 
   // Every body in the Sol system must be included in alwaysDetailedBodyIds for full-detail rendering
   const sol = getStarSystemById('sol');

@@ -897,9 +897,6 @@ export class SolarSystemScene {
     if (this.spiralGalaxyGroup) {
       this.spiralGalaxyGroup.visible = false;
     }
-    if (this.milkyWayBackdrop) {
-      this.milkyWayBackdrop.visible = false;
-    }
     if (this.motionGraphicsGroup) {
       this.motionGraphicsGroup.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.Points || obj instanceof THREE.Sprite) {
@@ -1374,12 +1371,20 @@ export class SolarSystemScene {
     this.starfieldPoints = new THREE.Points(geo, mat);
     this.scene.add(this.starfieldPoints);
 
-    const domeGeo = new THREE.SphereGeometry(2400, 24, 16);
+    // High-resolution photographic Milky Way galaxy sky dome far in the background (R = 3400)
+    // Preloaded at startup so it's always ready before frame 0 and gives true deep-space parallax!
+    if (!this.milkyWayBackdrop) {
+      this.milkyWayBackdrop = createMilkyWayBackdrop();
+      this.milkyWayBackdrop.visible = true;
+      this.scene.add(this.milkyWayBackdrop);
+    }
+
+    const domeGeo = new THREE.SphereGeometry(2600, 24, 16);
     const domeMat = new THREE.MeshBasicMaterial({
       color: 0x091020,
       side: THREE.BackSide,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.14,
       depthWrite: false,
     });
     this.nebulaMesh = new THREE.Mesh(domeGeo, domeMat);
@@ -1928,8 +1933,14 @@ export class SolarSystemScene {
       this.motionGraphicsUpdate(dt);
     }
 
-    if (this.milkyWayBackdrop && this.milkyWayBackdrop.visible && !this.paused) {
-      this.milkyWayBackdrop.rotation.y += dt * 0.004;
+    if (this.milkyWayBackdrop && this.milkyWayBackdrop.visible) {
+      this.milkyWayBackdrop.position.copy(this.camera.position);
+      if (!this.paused) {
+        this.milkyWayBackdrop.rotation.y += dt * 0.0022;
+      }
+    }
+    if (this.nebulaMesh) {
+      this.nebulaMesh.position.copy(this.camera.position);
     }
 
     if (this.spiralGalaxyGroup && this.spiralGalaxyGroup.visible && !this.paused) {
@@ -2076,7 +2087,7 @@ export class SolarSystemScene {
         const midArc = this.helicalShotStartArc + 145;
         this.helicalController.getNormalAtArc(midArc, _scratchAnchorNorm);
 
-        const p = Math.min(1, t / 9.0);
+        const p = Math.min(1, t / 10.0);
         const s = p * p * (3 - 2 * p);
         _scratchDesiredCam
           .copy(corePos)
