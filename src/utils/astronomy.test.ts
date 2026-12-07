@@ -26,6 +26,7 @@ import {
   markIdUnique,
   resolveBodyDetailLevels,
   resolveChapterFromUrl,
+  resolveFullRealModeFromUrl,
   resolveNarrationLanguageFromUrl,
   searchUniverse,
 } from './astronomy';
@@ -540,5 +541,174 @@ test('Venus Chapter 2 supports Nepali narration with identical 3D visuals, Devan
   assert.equal(resolveNarrationLanguageFromUrl('/', '', '#chapter2/ne'), 'ne-NP');
   assert.equal(resolveNarrationLanguageFromUrl('/chapter2', '', ''), 'en-US');
 });
+
+test('Mars Chapter 3 includes bespoke Mars 3D effects, English & Nepali narration, GK exam card, outro, and /mars deep links', () => {
+  const mars = CHAPTERS.find((c) => c.id === 'ch-mars-red-planet');
+  assert.ok(mars, 'Mars chapter must exist');
+  assert.equal(mars.number, 3);
+  assert.equal(mars.shots.length, 10);
+  assert.equal(mars.defaultMusicTrack, 'gemini-tts');
+  assert.equal(mars.defaultCaptionStyle, 'motion-graphics');
+  assert.deepEqual(mars.supportedLanguages, ['en-US', 'ne-NP']);
+  assert.ok(
+    mars.alwaysDetailedBodyIds?.includes('mars') &&
+      mars.alwaysDetailedBodyIds?.includes('earth') &&
+      mars.alwaysDetailedBodyIds?.includes('phobos') &&
+      mars.alwaysDetailedBodyIds?.includes('deimos'),
+    'Mars chapter must keep Mars, Earth, Phobos, and Deimos in full detail',
+  );
+
+  // Verify all 4 bespoke Mars VFX modes + axial tilt are featured
+  const effects = new Set(mars.shots.map((s) => s.visualEffect).filter(Boolean));
+  for (const required of [
+    'mars-rust-dust',
+    'mars-olympus-valles',
+    'mars-solar-strip',
+    'mars-ice-water',
+    'axial',
+  ] as const) {
+    assert.ok(effects.has(required), `Missing required Mars VFX mode: ${required}`);
+  }
+
+  // Verify key Mars science facts across English narration
+  const spokenText = mars.shots.map((s) => s.spokenScript ?? '').join(' ');
+  assert.ok(/iron oxide|rust/i.test(spokenText), 'Must explain iron oxide rust red color');
+  assert.ok(/olympus mons/i.test(spokenText), 'Must highlight Olympus Mons');
+  assert.ok(/valles marineris/i.test(spokenText), 'Must highlight Valles Marineris');
+  assert.ok(/phobos/i.test(spokenText) && /deimos/i.test(spokenText), 'Must cover Phobos and Deimos');
+  assert.ok(/(?:24|twenty-four)\s+hours/i.test(spokenText), 'Must compare Mars 24h 37m sol with Earth');
+  assert.ok(/thank you for watching/i.test(spokenText), 'Must close with Thank you for watching');
+  assert.ok(!/competitive exam/i.test(spokenText), 'Mars narration must not mention competitive exams');
+  assert.ok(!/competitive exam/i.test(mars.summary), 'Mars summary must not mention competitive exams');
+
+  // Shot 9 key facts recap card & Shot 10 outro
+  const gkShot = mars.shots[mars.shots.length - 2];
+  assert.ok(gkShot.gkSummaryCard, 'Mars Shot 9 must include recap summary card');
+  assert.equal(gkShot.gkSummaryCard.items.length, 7);
+  assert.ok(
+    !/competitive exam/i.test(`${gkShot.gkSummaryCard.badge} ${gkShot.gkSummaryCard.title}`),
+    'Mars recap card must not mention competitive exams',
+  );
+  assert.ok(
+    gkShot.gkSummaryCard.items.every((item) => Boolean(item.cuePhrase)),
+    'Every Mars recap item must include a cuePhrase',
+  );
+  const outroShot = mars.shots[mars.shots.length - 1];
+  assert.equal(outroShot.isOutro, true);
+
+  // Verify Nepali localization keeps identical visuals & 3D effects while translating narration to Devanagari
+  const nepaliMars = applyChapterNarrationLanguage(mars, 'ne-NP');
+  assert.equal(nepaliMars.activeLanguage, 'ne-NP');
+  assert.equal(nepaliMars.shots.length, mars.shots.length);
+  nepaliMars.shots.forEach((neShot, i) => {
+    const enShot = mars.shots[i];
+    assert.equal(neShot.targetBodyId, enShot.targetBodyId);
+    assert.equal(neShot.visualEffect, enShot.visualEffect);
+    assert.equal(neShot.isOutro, enShot.isOutro);
+    assert.ok(
+      /[\u0900-\u097F]/.test(neShot.spokenScript ?? ''),
+      `Mars shot ${neShot.id} must have Nepali Devanagari spokenScript`,
+    );
+    assert.ok(
+      !/लोकसेवा|प्रतिस्पर्धी परीक्षा/.test(neShot.spokenScript ?? ''),
+      `Mars Nepali shot ${neShot.id} must not mention competitive exams`,
+    );
+    assert.deepEqual(
+      (neShot.calloutBodies ?? []).map((c) => [c.bodyId, c.label, c.subLabel]),
+      (enShot.calloutBodies ?? []).map((c) => [c.bodyId, c.label, c.subLabel]),
+    );
+  });
+
+  // Verify word-timestamp retiming works cleanly for both English and Nepali scripts
+  for (const localized of [mars, nepaliMars]) {
+    const fullScript = localized.shots.map((s) => s.spokenScript ?? '').join(' ');
+    const tokens = fullScript.split(/\s+/).filter(Boolean);
+    const words = tokens.map((word, idx) => ({
+      word,
+      start: Number((0.2 + idx * 0.36).toFixed(2)),
+      end: Number((0.2 + idx * 0.36 + 0.31).toFixed(2)),
+    }));
+    const totalDuration = words[words.length - 1].end + 0.8;
+    const synced = retimeChapterToWordTimestamps(localized, totalDuration, words);
+    assert.equal(synced.wordTimestamps?.length, words.length);
+    const gkItems = synced.shots[8].gkSummaryCard?.items ?? [];
+    assert.equal(gkItems.length, 7);
+    for (let i = 1; i < gkItems.length; i++) {
+      assert.ok(
+        (gkItems[i].revealAtSec ?? 0) >= (gkItems[i - 1].revealAtSec ?? 0),
+        `Mars recap item ${i} revealAtSec must be monotonic`,
+      );
+    }
+  }
+
+  // Verify TTS asset slugs and URL deep links for Mars Chapter 3
+  assert.equal(getChapterTtsAssetSlug('ch-mars-red-planet', 'en-US'), 'ch-mars-red-planet');
+  assert.equal(getChapterTtsAssetSlug('ch-mars-red-planet', 'ne-NP'), 'ch-mars-red-planet-ne-np');
+  assert.equal(resolveChapterFromUrl('/chapter3', '', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveChapterFromUrl('/chapter3/ne', '', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveChapterFromUrl('/mars', '', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveChapterFromUrl('/mars/ne', '', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveChapterFromUrl('/real/mars', '', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveChapterFromUrl('/real/mars/ne', '', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveChapterFromUrl('/', '?chapter=3&mode=real', '')?.id, 'ch-mars-red-planet');
+  assert.equal(resolveNarrationLanguageFromUrl('/mars/ne', '', ''), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/real/mars/ne', '', ''), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/chapter3/ne', '', ''), 'ne-NP');
+  assert.equal(resolveNarrationLanguageFromUrl('/mars', '', ''), 'en-US');
+});
+
+test('resolveFullRealModeFromUrl enables full-detail non-preview mode via URL flags while keeping default preview lightweight', () => {
+  assert.equal(resolveFullRealModeFromUrl('/', '', ''), false);
+  assert.equal(resolveFullRealModeFromUrl('/mars', '', ''), false);
+  assert.equal(resolveFullRealModeFromUrl('/', '?mode=real', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/', '?mode=full', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/', '?real=1', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/', '?full=1', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/', '?preview=0', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/real', '', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/full', '', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/real/mars/ne', '', ''), true);
+  assert.equal(resolveFullRealModeFromUrl('/', '', '#real'), true);
+});
+
+test('Chapter 4 (How the Solar System Actually Moves) is visual-only, uses solar-helical VFX, keeps every Sol body in full detail, and supports deep links', () => {
+  const ch = CHAPTERS.find((c) => c.id === 'ch-solar-helical-motion');
+  assert.ok(ch, 'How the Solar System Actually Moves chapter must exist');
+  assert.equal(ch.number, 4);
+  assert.equal(ch.title, 'How the Solar System Actually Moves');
+  assert.equal(ch.defaultMusicTrack, 'none');
+  assert.equal(ch.defaultCaptionStyle, 'none');
+  assert.equal(ch.shots.length, 7);
+
+  // Visual-only: no spoken narration text on any shot
+  assert.ok(
+    ch.shots.every((s) => !(s.spokenScript ?? '').trim()),
+    'Visual-only helical chapter must have empty spokenScript across all shots',
+  );
+
+  // Must transition from flat plane into the 3D solar-helical galactic vortex
+  assert.ok(
+    ch.shots.some((s) => s.visualEffect === 'solar-helical'),
+    'Must use solar-helical 3D VFX mode',
+  );
+
+  // Every body in the Sol system must be included in alwaysDetailedBodyIds for full-detail rendering
+  const sol = getStarSystemById('sol');
+  for (const body of sol.bodies) {
+    assert.ok(
+      ch.alwaysDetailedBodyIds?.includes(body.id),
+      `Sol body ${body.id} must be listed in alwaysDetailedBodyIds`,
+    );
+  }
+
+  // Deep-link resolution including /real full-detail combinations
+  assert.equal(resolveChapterFromUrl('/chapter4', '', '')?.id, 'ch-solar-helical-motion');
+  assert.equal(resolveChapterFromUrl('/helical', '', '')?.id, 'ch-solar-helical-motion');
+  assert.equal(resolveChapterFromUrl('/real/chapter4', '', '')?.id, 'ch-solar-helical-motion');
+  assert.equal(resolveChapterFromUrl('/real/helical', '', '')?.id, 'ch-solar-helical-motion');
+  assert.equal(resolveChapterFromUrl('/', '?chapter=4&mode=real', '')?.id, 'ch-solar-helical-motion');
+});
+
+
 
 

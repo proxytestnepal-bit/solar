@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { CelestialBody } from '../types/astronomy';
+import { computeOrbitalPosition, computeSubOrbitPosition } from '../utils/astronomy';
 
 /**
  * Creates a crisp Fresnel atmospheric rim halo matching NASA Blue Marble limb glow.
@@ -1953,5 +1955,1090 @@ export function createPressureCrusherGroup(radius: number): {
 
   return { group, update };
 }
+
+/**
+ * Mars "Iron-Oxide Rust & Global Dust Storm" 3D scientific overlay:
+ * Swirling ferric dust ribbons + suspended rust-orange fine particles orbiting just above
+ * the Martian limb, framed by a warm rust-amber Fresnel dust veil.
+ */
+export function createMarsRustDustGroup(radius: number): {
+  group: THREE.Group;
+  update: (dt: number) => void;
+} {
+  const group = new THREE.Group();
+
+  // Warm iron-oxide dust limb glow
+  group.add(createFresnelAtmosphere(radius * 1.055, '#ea580c'));
+
+  // Three sweeping equatorial/mid-latitude dust storm jet bands
+  const dustBands: { mesh: THREE.Mesh; speed: number }[] = [];
+  for (let b = 0; b < 3; b++) {
+    const latOffset = (b - 1) * radius * 0.34;
+    const bandR = Math.sqrt(Math.max(0.2, radius * radius - latOffset * latOffset)) * 1.13;
+    const bandGeo = new THREE.TorusGeometry(bandR, radius * 0.024, 8, 64, Math.PI * 1.35);
+    const bandMat = new THREE.MeshBasicMaterial({
+      color: b === 1 ? 0xfb923c : 0xdc2626,
+      transparent: true,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(bandGeo, bandMat);
+    mesh.rotation.x = Math.PI / 2 + (b - 1) * 0.14;
+    mesh.position.y = latOffset;
+    mesh.rotation.z = b * 2.1;
+    group.add(mesh);
+    dustBands.push({ mesh, speed: 0.75 + b * 0.22 });
+  }
+
+  // Swirling fine rust-oxide dust motes
+  const moteGeo = new THREE.SphereGeometry(radius * 0.024, 6, 6);
+  const motes: {
+    mesh: THREE.Mesh;
+    angle: number;
+    lat: number;
+    alt: number;
+    speed: number;
+    mat: THREE.MeshBasicMaterial;
+  }[] = [];
+
+  for (let i = 0; i < 44; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 3 === 0 ? 0xfdba74 : i % 3 === 1 ? 0xf97316 : 0xef4444,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(moteGeo, mat);
+    const angle = (i / 44) * Math.PI * 2;
+    const lat = ((i % 9) - 4) * 0.16;
+    const alt = radius * (1.1 + (i % 5) * 0.055);
+    group.add(mesh);
+    motes.push({ mesh, angle, lat, alt, speed: 0.65 + (i % 4) * 0.18, mat });
+  }
+
+  let elapsed = 0;
+  const update = (dt: number) => {
+    elapsed += dt;
+    for (const band of dustBands) {
+      band.mesh.rotation.z += dt * band.speed;
+    }
+    for (let i = 0; i < motes.length; i++) {
+      const m = motes[i];
+      m.angle += dt * m.speed;
+      const cosLat = Math.cos(m.lat);
+      m.mesh.position.set(
+        Math.cos(m.angle) * cosLat * m.alt,
+        Math.sin(m.lat) * m.alt + Math.sin(elapsed * 2.2 + i) * radius * 0.03,
+        Math.sin(m.angle) * cosLat * m.alt,
+      );
+      m.mat.opacity = 0.38 + 0.45 * (0.5 + 0.5 * Math.sin(elapsed * 3.0 + i));
+    }
+  };
+
+  return { group, update };
+}
+
+/**
+ * Mars "Olympus Mons (21.9 km) & Valles Marineris (4,000 km)" 3D Topographic Survey Overlay:
+ * Pulsing amber summit elevation rings rising from the Olympus Mons shield region plus
+ * a glowing equatorial rift scanner tracing the 4,000 km Valles Marineris canyon scar.
+ */
+export function createMarsOlympusVallesGroup(radius: number): {
+  group: THREE.Group;
+  update: (dt: number) => void;
+} {
+  const group = new THREE.Group();
+  const _up = new THREE.Vector3(0, 1, 0);
+
+  // 1. Olympus Mons vertical elevation spike + concentric topographic radar rings
+  const olympusDir = new THREE.Vector3(0.42, 0.34, 0.84).normalize();
+  const beaconGroup = new THREE.Group();
+  beaconGroup.position.copy(olympusDir).multiplyScalar(radius * 1.01);
+  beaconGroup.quaternion.setFromUnitVectors(_up, olympusDir);
+
+  // Vertical summit mast (scaled dramatically to convey 3x Mt. Everest height)
+  const mastHeight = radius * 0.62;
+  const mast = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius * 0.014, radius * 0.045, mastHeight, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+    }),
+  );
+  mast.position.y = mastHeight * 0.5;
+  beaconGroup.add(mast);
+
+  const summitCap = new THREE.Mesh(
+    new THREE.SphereGeometry(radius * 0.055, 12, 10),
+    new THREE.MeshBasicMaterial({ color: 0xfef08a }),
+  );
+  summitCap.position.y = mastHeight;
+  beaconGroup.add(summitCap);
+
+  const topoRings: { mesh: THREE.Mesh; phase: number; mat: THREE.MeshBasicMaterial }[] = [];
+  for (let i = 0; i < 3; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i === 0 ? 0xfde047 : 0xf97316,
+      transparent: true,
+      opacity: 0.8,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(radius * 0.12, radius * 0.155, 32), mat);
+    ring.rotation.x = Math.PI / 2;
+    beaconGroup.add(ring);
+    topoRings.push({ mesh: ring, phase: i / 3, mat });
+  }
+  group.add(beaconGroup);
+
+  // 2. Valles Marineris 4,000 km equatorial canyon rift arc
+  const canyonPts: THREE.Vector3[] = [];
+  const canyonR = radius * 1.045;
+  for (let i = 0; i <= 36; i++) {
+    const frac = i / 36;
+    const lon = -0.35 + frac * 1.15; // ~4,000 km span (~66° longitude)
+    const lat = -0.18 + Math.sin(frac * Math.PI) * 0.05;
+    canyonPts.push(
+      new THREE.Vector3(
+        Math.cos(lat) * Math.sin(lon) * canyonR,
+        Math.sin(lat) * canyonR,
+        Math.cos(lat) * Math.cos(lon) * canyonR,
+      ),
+    );
+  }
+  const canyonCurve = new THREE.CatmullRomCurve3(canyonPts);
+  const canyonTube = new THREE.Mesh(
+    new THREE.TubeGeometry(canyonCurve, 40, radius * 0.022, 8, false),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.88,
+    }),
+  );
+  group.add(canyonTube);
+
+  // Animated canyon scan pulse traveling along Valles Marineris
+  const scanDot = new THREE.Mesh(
+    new THREE.SphereGeometry(radius * 0.052, 10, 10),
+    new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.95,
+    }),
+  );
+  group.add(scanDot);
+
+  let elapsed = 0;
+  const update = (dt: number) => {
+    elapsed += dt;
+    for (const tr of topoRings) {
+      tr.phase = (tr.phase + dt * 0.55) % 1;
+      tr.mesh.position.y = tr.phase * mastHeight;
+      const sc = 0.65 + tr.phase * 1.35;
+      tr.mesh.scale.setScalar(sc);
+      tr.mat.opacity = Math.sin(tr.phase * Math.PI) * 0.85;
+    }
+    const scanT = (elapsed * 0.32) % 1;
+    canyonCurve.getPointAt(scanT, scanDot.position);
+    summitCap.scale.setScalar(0.9 + Math.sin(elapsed * 5.0) * 0.18);
+  };
+
+  return { group, update };
+}
+
+/**
+ * Mars "Lost Magnetic Field & Solar Wind Atmospheric Stripping" 3D scientific diagram:
+ * Sun-aligned golden solar wind spears strike Mars directly (with only faint broken magnetic
+ * stubs instead of Earth's protective magnetosphere), ripping pale cyan CO₂ atmospheric wisps
+ * off the nightside tail into space.
+ */
+export function createMarsSolarStripGroup(
+  radius: number,
+  getSunDirection: () => THREE.Vector3,
+): {
+  group: THREE.Group;
+  update: (dt: number) => void;
+} {
+  const group = new THREE.Group();
+  const alignedRoot = new THREE.Group();
+  group.add(alignedRoot);
+
+  // Thin fading atmospheric rim
+  alignedRoot.add(createFresnelAtmosphere(radius * 1.07, '#93c5fd'));
+
+  // Weak, fragmented crustal magnetic field stubs (showing loss of global dipole)
+  const stubMat = new THREE.LineBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.42,
+  });
+  for (let i = 0; i < 6; i++) {
+    const az = (i / 6) * Math.PI * 2;
+    const pts: THREE.Vector3[] = [];
+    for (let s = 0; s <= 12; s++) {
+      const f = s / 12;
+      const rLoop = radius * (1.02 + Math.sin(f * Math.PI) * 0.28);
+      const lat = -0.35 + f * 0.7;
+      pts.push(
+        new THREE.Vector3(
+          Math.cos(lat) * Math.cos(az) * rLoop,
+          Math.sin(lat) * rLoop,
+          Math.cos(lat) * Math.sin(az) * rLoop,
+        ),
+      );
+    }
+    alignedRoot.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), stubMat));
+  }
+
+  // Incoming solar wind streaks from +X (Sun side) toward Mars
+  const windGeo = new THREE.CylinderGeometry(radius * 0.018, radius * 0.018, radius * 0.65, 6);
+  windGeo.rotateZ(Math.PI / 2);
+  const windParticles: {
+    mesh: THREE.Mesh;
+    y0: number;
+    z0: number;
+    t: number;
+    speed: number;
+    mat: THREE.MeshBasicMaterial;
+  }[] = [];
+
+  for (let i = 0; i < 24; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0xfde047 : 0xfbbf24,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(windGeo, mat);
+    const ang = (i / 24) * Math.PI * 2;
+    const spread = radius * (0.28 + (i % 5) * 0.28);
+    alignedRoot.add(mesh);
+    windParticles.push({
+      mesh,
+      y0: Math.sin(ang) * spread,
+      z0: Math.cos(ang) * spread,
+      t: (i / 24) % 1,
+      speed: 0.62 + (i % 4) * 0.09,
+      mat,
+    });
+  }
+
+  // Stripped atmospheric ions streaming away on the -X anti-solar tail
+  const ionGeo = new THREE.SphereGeometry(radius * 0.055, 8, 8);
+  const ions: {
+    mesh: THREE.Mesh;
+    y0: number;
+    z0: number;
+    t: number;
+    speed: number;
+    mat: THREE.MeshBasicMaterial;
+  }[] = [];
+
+  for (let i = 0; i < 28; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0x7dd3fc : 0xbae6fd,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(ionGeo, mat);
+    const ang = (i / 28) * Math.PI * 2;
+    const ringR = radius * (0.45 + (i % 4) * 0.22);
+    alignedRoot.add(mesh);
+    ions.push({
+      mesh,
+      y0: Math.sin(ang) * ringR,
+      z0: Math.cos(ang) * ringR,
+      t: (i / 28) % 1,
+      speed: 0.48 + (i % 5) * 0.08,
+      mat,
+    });
+  }
+
+  const _xAxis = new THREE.Vector3(1, 0, 0);
+  const _quat = new THREE.Quaternion();
+
+  const update = (dt: number) => {
+    const sunDir = getSunDirection();
+    _quat.setFromUnitVectors(_xAxis, sunDir);
+    alignedRoot.quaternion.copy(_quat);
+
+    for (const w of windParticles) {
+      w.t = (w.t + dt * w.speed) % 1;
+      // Travel from +4.4r toward +0.9r (striking the dayside atmosphere)
+      const x = radius * (4.4 - w.t * 3.5);
+      w.mesh.position.set(x, w.y0, w.z0);
+      w.mat.opacity = Math.sin(w.t * Math.PI) * 0.92;
+    }
+
+    for (const ion of ions) {
+      ion.t = (ion.t + dt * ion.speed) % 1;
+      // Escaping off the limb and sweeping out to -4.6r
+      const x = -radius * (0.7 + ion.t * 3.9);
+      const flare = 1 + ion.t * 0.85;
+      ion.mesh.position.set(x, ion.y0 * flare, ion.z0 * flare);
+      ion.mesh.scale.setScalar(0.65 + ion.t * 1.15);
+      ion.mat.opacity = Math.sin(ion.t * Math.PI) * 0.78;
+    }
+  };
+
+  return { group, update };
+}
+
+/**
+ * Mars "Ancient Liquid Water & Polar Ice Caps" 3D scientific overlay:
+ * Crisp icy cyan-white rings crowning both North & South poles plus shimmering ancient-ocean
+ * pulse bands over the northern lowlands (Vastitas Borealis).
+ */
+export function createMarsIceWaterGroup(radius: number): {
+  group: THREE.Group;
+  update: (dt: number) => void;
+} {
+  const group = new THREE.Group();
+
+  // Translucent ancient-ocean cyan shimmer over the northern hemisphere
+  const ancientOceanMat = new THREE.MeshBasicMaterial({
+    color: 0x0ea5e9,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const northernSea = new THREE.Mesh(
+    new THREE.SphereGeometry(radius * 1.028, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.42),
+    ancientOceanMat,
+  );
+  group.add(northernSea);
+
+  // North and South polar water/CO2 ice cap glowing beacons
+  const polarHalos: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; baseScale: number }[] = [];
+  for (const sign of [1, -1]) {
+    const capGeo = new THREE.RingGeometry(radius * 0.22, radius * 0.44, 36);
+    const capMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const cap = new THREE.Mesh(capGeo, capMat);
+    cap.rotation.x = Math.PI / 2;
+    cap.position.y = sign * radius * 0.98;
+    group.add(cap);
+    polarHalos.push({ mesh: cap, mat: capMat, baseScale: sign > 0 ? 1.05 : 0.85 });
+  }
+
+  // Rising ice-crystal & water-vapor telemetry droplets near the northern cap
+  const dropGeo = new THREE.SphereGeometry(radius * 0.028, 8, 8);
+  const drops: {
+    mesh: THREE.Mesh;
+    angle: number;
+    t: number;
+    speed: number;
+    mat: THREE.MeshBasicMaterial;
+  }[] = [];
+  for (let i = 0; i < 20; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0x7dd3fc : 0xf0f9ff,
+      transparent: true,
+      opacity: 0.8,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(dropGeo, mat);
+    group.add(mesh);
+    drops.push({
+      mesh,
+      angle: (i / 20) * Math.PI * 2,
+      t: (i / 20) % 1,
+      speed: 0.38 + (i % 4) * 0.08,
+      mat,
+    });
+  }
+
+  let elapsed = 0;
+  const update = (dt: number) => {
+    elapsed += dt;
+    ancientOceanMat.opacity = 0.16 + 0.12 * (0.5 + 0.5 * Math.sin(elapsed * 2.1));
+
+    for (let i = 0; i < polarHalos.length; i++) {
+      const h = polarHalos[i];
+      const pulse = 1 + Math.sin(elapsed * 2.6 + i * Math.PI) * 0.12;
+      h.mesh.scale.setScalar(h.baseScale * pulse);
+      h.mat.opacity = 0.58 + 0.25 * (0.5 + 0.5 * Math.sin(elapsed * 2.6 + i));
+    }
+
+    for (const d of drops) {
+      d.t = (d.t + dt * d.speed) % 1;
+      d.angle += dt * 0.35;
+      const lat = 0.55 + d.t * 0.72;
+      const rAlt = radius * (1.06 + Math.sin(d.t * Math.PI) * 0.18);
+      d.mesh.position.set(
+        Math.cos(lat) * Math.cos(d.angle) * rAlt,
+        Math.sin(lat) * rAlt,
+        Math.cos(lat) * Math.sin(d.angle) * rAlt,
+      );
+      d.mat.opacity = Math.sin(d.t * Math.PI) * 0.85;
+    }
+  };
+
+  return { group, update };
+}
+
+interface HelicalRibbonRuntime {
+  body: CelestialBody;
+  parentBody?: CelestialBody;
+  mesh: THREE.Mesh;
+  positions: Float32Array;
+  colors: Float32Array;
+  segments: number;
+  trailSimSpan: number;
+  baseHalfWidth: number;
+  headColor: THREE.Color;
+  midColor: THREE.Color;
+  tailColor: THREE.Color;
+}
+
+/**
+ * Helper: creates a crossed-plane (X-section) ribbon BufferGeometry + Mesh that looks
+ * luminous and volumetric from every 3D camera angle with zero per-frame allocations.
+ */
+function createCrossedRibbonMesh(segments: number): {
+  mesh: THREE.Mesh;
+  positions: Float32Array;
+  colors: Float32Array;
+} {
+  // 2 orthogonal ribbon strips (A & B), each with 2 vertices per sample -> 4 vertices per sample
+  const vertsPerSample = 4;
+  const vertexCount = (segments + 1) * vertsPerSample;
+  const positions = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 3);
+  const indices: number[] = [];
+
+  for (let i = 0; i < segments; i++) {
+    const a0 = i * 4;
+    const a1 = i * 4 + 1;
+    const b0 = i * 4 + 2;
+    const b1 = i * 4 + 3;
+    const na0 = (i + 1) * 4;
+    const na1 = (i + 1) * 4 + 1;
+    const nb0 = (i + 1) * 4 + 2;
+    const nb1 = (i + 1) * 4 + 3;
+
+    // Strip A
+    indices.push(a0, a1, na0, a1, na1, na0);
+    // Strip B
+    indices.push(b0, b1, nb0, b1, nb1, nb0);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+
+  const mat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.94,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  return { mesh, positions, colors };
+}
+
+/**
+ * "How the Solar System Actually Moves" — 3D Helical Galactic Vortex engine:
+ * - Sun hurtles forward at ~230 km/s along a curved Milky Way revolving orbit
+ *   inclined 60° to the ecliptic plane, flanked by a luminous Heliosphere Bow Shock
+ *   and golden directional pulses along its future galactic path.
+ * - Every planet (Mercury–Pluto) plus Earth's Moon and Saturn's Titan traces a continuous,
+ *   volumetric 3D helical corkscrew ribbon (including Moon & Titan epicyclic double-helices!)
+ *   directly attached to the moving 3D bodies.
+ * - 600 velocity-aligned interstellar starlight streaks rush past opposite the Sun's motion.
+ */
+export function createSolarHelicalMotionGroup(
+  bodies: CelestialBody[],
+  primaryStarId: string,
+  getSimTime: () => number,
+  getSimSpeed: () => number,
+): {
+  group: THREE.Group;
+  update: (dt: number) => void;
+} {
+  const group = new THREE.Group();
+
+  // Real Solar System ecliptic tilt to galactic direction of motion (~60.2 deg)
+  const GALACTIC_TANGENT = new THREE.Vector3(0, 0.8660254, -0.5).normalize();
+  const GALACTIC_NORMAL = new THREE.Vector3(-1, 0, 0); // Curves inward toward distant Galactic Center
+  const GALACTIC_RADIUS = 460;
+  const SUN_GALACTIC_SPEED = 1.92; // Scene units per simulation second (balanced ~1:1 Earth helical pitch)
+
+  const bodyMap = new Map<string, CelestialBody>();
+  for (const b of bodies) bodyMap.set(b.id, b);
+
+  const primaryStar = bodyMap.get(primaryStarId);
+  const sunRadius = primaryStar ? primaryStar.radius : 5.2;
+
+  // Compute curved Milky Way orbital displacement at signed sim-time offset (0 = Sun now, <0 = past wake, >0 = future path)
+  const computeSunGalacticPoint = (
+    signedSimSec: number,
+    bloom: number,
+    out: THREE.Vector3,
+  ): THREE.Vector3 => {
+    const arcLen = signedSimSec * SUN_GALACTIC_SPEED * bloom;
+    const theta = arcLen / GALACTIC_RADIUS;
+    const sinT = Math.sin(theta);
+    const oneMinusCos = 1 - Math.cos(theta);
+    out.set(
+      GALACTIC_TANGENT.x * GALACTIC_RADIUS * sinT + GALACTIC_NORMAL.x * GALACTIC_RADIUS * oneMinusCos,
+      GALACTIC_TANGENT.y * GALACTIC_RADIUS * sinT + GALACTIC_NORMAL.y * GALACTIC_RADIUS * oneMinusCos,
+      GALACTIC_TANGENT.z * GALACTIC_RADIUS * sinT + GALACTIC_NORMAL.z * GALACTIC_RADIUS * oneMinusCos,
+    );
+    return out;
+  };
+
+  // Helper: populate a crossed ribbon buffer from an array of 3D sample points
+  const _tan = new THREE.Vector3();
+  const _sideA = new THREE.Vector3();
+  const _sideB = new THREE.Vector3();
+  const _refUp = new THREE.Vector3(0, 1, 0);
+  const _refAlt = new THREE.Vector3(1, 0, 0);
+  const _cTmp = new THREE.Color();
+
+  const writeRibbonVertices = (
+    pts: THREE.Vector3[],
+    positions: Float32Array,
+    colors: Float32Array,
+    baseHalfWidth: number,
+    headColor: THREE.Color,
+    midColor: THREE.Color,
+    tailColor: THREE.Color,
+    taperPower = 0.72,
+    headBoost = 1.0,
+  ) => {
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      if (i === 0) {
+        _tan.subVectors(pts[1], p);
+      } else if (i === n - 1) {
+        _tan.subVectors(p, pts[n - 2]);
+      } else {
+        _tan.subVectors(pts[i + 1], pts[i - 1]);
+      }
+      if (_tan.lengthSq() < 1e-8) {
+        _tan.copy(GALACTIC_TANGENT);
+      } else {
+        _tan.normalize();
+      }
+
+      const ref = Math.abs(_tan.y) > 0.92 ? _refAlt : _refUp;
+      _sideA.crossVectors(_tan, ref).normalize();
+      _sideB.crossVectors(_tan, _sideA).normalize();
+
+      const u = i / Math.max(1, n - 1); // 0 at leading head, 1 at trailing tail
+      const width = baseHalfWidth * (0.14 + 0.86 * Math.pow(1 - u, taperPower));
+
+      // Smooth 3-stop additive brightness falloff (white-hot head -> rich hue -> clean fade to 0)
+      if (u < 0.14) {
+        _cTmp.copy(headColor).lerp(midColor, u / 0.14);
+      } else {
+        _cTmp.copy(midColor).lerp(tailColor, (u - 0.14) / 0.86);
+      }
+      const fade = Math.pow(1 - u, 1.45) * (u < 0.08 ? headBoost : 1.0);
+      const r = _cTmp.r * fade;
+      const g = _cTmp.g * fade;
+      const b = _cTmp.b * fade;
+
+      const baseIdx = i * 12; // 4 vertices * 3 floats
+      // Strip A (-sideA, +sideA)
+      positions[baseIdx + 0] = p.x - _sideA.x * width;
+      positions[baseIdx + 1] = p.y - _sideA.y * width;
+      positions[baseIdx + 2] = p.z - _sideA.z * width;
+
+      positions[baseIdx + 3] = p.x + _sideA.x * width;
+      positions[baseIdx + 4] = p.y + _sideA.y * width;
+      positions[baseIdx + 5] = p.z + _sideA.z * width;
+
+      // Strip B (-sideB, +sideB)
+      positions[baseIdx + 6] = p.x - _sideB.x * width;
+      positions[baseIdx + 7] = p.y - _sideB.y * width;
+      positions[baseIdx + 8] = p.z - _sideB.z * width;
+
+      positions[baseIdx + 9] = p.x + _sideB.x * width;
+      positions[baseIdx + 10] = p.y + _sideB.y * width;
+      positions[baseIdx + 11] = p.z + _sideB.z * width;
+
+      for (let v = 0; v < 4; v++) {
+        colors[baseIdx + v * 3 + 0] = r;
+        colors[baseIdx + v * 3 + 1] = g;
+        colors[baseIdx + v * 3 + 2] = b;
+      }
+    }
+  };
+
+  // 1. Blazing Solar Corona Flares around the moving Sun
+  const corona = createSolarCoronaFlares(sunRadius);
+  group.add(corona.group);
+
+  // 2. Sculpted Heliosphere Bow Shock oriented along +GALACTIC_TANGENT ahead of the Sun
+  const bowShockGroup = new THREE.Group();
+  bowShockGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), GALACTIC_TANGENT);
+
+  const bowShellGeo = new THREE.SphereGeometry(
+    sunRadius * 2.95,
+    36,
+    22,
+    0,
+    Math.PI * 2,
+    0,
+    Math.PI * 0.56,
+  );
+  bowShellGeo.scale(1.0, 1.35, 1.0);
+  const bowShellMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormal = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        float rim = 1.0 - abs(dot(vNormal, vViewDir));
+        float wave = 0.72 + 0.28 * sin(vLocalPos.y * 0.48 - uTime * 3.2);
+        float nose = smoothstep(-0.2, 1.0, normalize(vLocalPos).y);
+        float alpha = (pow(rim, 1.8) * 0.58 + nose * 0.16) * wave * uOpacity;
+        vec3 col = mix(vec3(0.22, 0.74, 0.97), vec3(0.99, 0.84, 0.34), nose);
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.62));
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const bowShell = new THREE.Mesh(bowShellGeo, bowShellMat);
+  bowShell.position.y = sunRadius * 0.18;
+  bowShockGroup.add(bowShell);
+
+  // 8 shimmering heliospheric slipstream filaments curving back from the bow shock
+  const slipstreamMats: THREE.MeshBasicMaterial[] = [];
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * Math.PI * 2;
+    const pts: THREE.Vector3[] = [];
+    for (let s = 0; s <= 18; s++) {
+      const f = s / 18;
+      const rad = sunRadius * (0.45 + Math.sin(f * Math.PI * 0.72) * 3.1 + f * 1.4);
+      const y = sunRadius * (3.75 - f * 7.8);
+      pts.push(new THREE.Vector3(Math.cos(angle) * rad, y, Math.sin(angle) * rad));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0xfbbf24 : 0x38bdf8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    slipstreamMats.push(mat);
+    bowShockGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.085, 6, false), mat));
+  }
+  group.add(bowShockGroup);
+
+  // 3. Sun's Curved Galactic Wake Ribbon (behind Sun) & Future Galactic Revolving Path Ribbon (ahead of Sun)
+  const SUN_WAKE_SEGS = 180;
+  const sunWake = createCrossedRibbonMesh(SUN_WAKE_SEGS);
+  group.add(sunWake.mesh);
+  const sunWakePts = Array.from({ length: SUN_WAKE_SEGS + 1 }, () => new THREE.Vector3());
+
+  const SUN_FUTURE_SEGS = 72;
+  const sunFuture = createCrossedRibbonMesh(SUN_FUTURE_SEGS);
+  group.add(sunFuture.mesh);
+  const sunFuturePts = Array.from({ length: SUN_FUTURE_SEGS + 1 }, () => new THREE.Vector3());
+
+  // 16 animated directional photon pulses gliding forward along the Sun's curved future galactic path
+  const futurePulses: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    phase: number;
+  }[] = [];
+  const pulseGeo = new THREE.ConeGeometry(0.68, 2.4, 8);
+  for (let i = 0; i < 16; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0xfef08a : 0x7dd3fc,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(pulseGeo, mat);
+    mesh.frustumCulled = false;
+    group.add(mesh);
+    futurePulses.push({ mesh, mat, phase: i / 16 });
+  }
+
+  // 4. Distant Milky Way Galactic Core Glow + Subtle Galactic Orbit Reference Arc
+  const coreCanvas = document.createElement('canvas');
+  coreCanvas.width = 256;
+  coreCanvas.height = 256;
+  const cctx = coreCanvas.getContext('2d')!;
+  const grad = cctx.createRadialGradient(128, 128, 4, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(255, 246, 214, 0.95)');
+  grad.addColorStop(0.24, 'rgba(251, 191, 36, 0.45)');
+  grad.addColorStop(0.55, 'rgba(99, 102, 241, 0.16)');
+  grad.addColorStop(1, 'rgba(4, 7, 14, 0)');
+  cctx.fillStyle = grad;
+  cctx.fillRect(0, 0, 256, 256);
+  const coreTex = new THREE.CanvasTexture(coreCanvas);
+  coreTex.colorSpace = THREE.SRGBColorSpace;
+  const coreSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: coreTex,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  coreSprite.position.set(-420, -25, 30);
+  coreSprite.scale.set(220, 150, 1);
+  group.add(coreSprite);
+
+  // Subtle 60° tilted ecliptic reference ring around the Sun
+  const eclipticGuideGeo = new THREE.RingGeometry(22.4, 23.15, 96);
+  eclipticGuideGeo.rotateX(Math.PI / 2);
+  const eclipticGuideMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.18,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  group.add(new THREE.Mesh(eclipticGuideGeo, eclipticGuideMat));
+
+  // 5. Volumetric 3D Helical Corkscrew Ribbons for ALL Planets + Earth's Moon + Saturn's Titan
+  const RIBBON_CONFIGS: {
+    id: string;
+    trailSimSpan: number;
+    halfWidth: number;
+    headHex: string;
+    midHex: string;
+    tailHex: string;
+    segments: number;
+  }[] = [
+    { id: 'mercury', trailSimSpan: 72, halfWidth: 0.38, headHex: '#ffffff', midHex: '#cbd5e1', tailHex: '#475569', segments: 180 },
+    { id: 'venus', trailSimSpan: 95, halfWidth: 0.52, headHex: '#fef9c3', midHex: '#facc15', tailHex: '#b45309', segments: 190 },
+    { id: 'earth', trailSimSpan: 125, halfWidth: 0.62, headHex: '#e0f2fe', midHex: '#38bdf8', tailHex: '#1d4ed8', segments: 200 },
+    { id: 'moon', trailSimSpan: 48, halfWidth: 0.22, headHex: '#ffffff', midHex: '#e2e8f0', tailHex: '#64748b', segments: 200 },
+    { id: 'mars', trailSimSpan: 150, halfWidth: 0.54, headHex: '#ffedd5', midHex: '#f97316', tailHex: '#9a3412', segments: 190 },
+    { id: 'jupiter', trailSimSpan: 220, halfWidth: 0.92, headHex: '#fef3c7', midHex: '#f59e0b', tailHex: '#92400e', segments: 200 },
+    { id: 'saturn', trailSimSpan: 265, halfWidth: 0.84, headHex: '#fefce8', midHex: '#fde047', tailHex: '#a16207', segments: 200 },
+    { id: 'titan', trailSimSpan: 56, halfWidth: 0.24, headHex: '#fef9c3', midHex: '#fbbf24', tailHex: '#78350f', segments: 160 },
+    { id: 'uranus', trailSimSpan: 310, halfWidth: 0.72, headHex: '#cffafe', midHex: '#22d3ee', tailHex: '#0e7490', segments: 190 },
+    { id: 'neptune', trailSimSpan: 345, halfWidth: 0.72, headHex: '#dbeafe', midHex: '#60a5fa', tailHex: '#1e3a8a', segments: 190 },
+    { id: 'pluto', trailSimSpan: 350, halfWidth: 0.42, headHex: '#f3e8ff', midHex: '#c084fc', tailHex: '#581c87', segments: 170 },
+  ];
+
+  const ribbons: HelicalRibbonRuntime[] = [];
+  const ribbonPointScratch: THREE.Vector3[][] = [];
+
+  for (const cfg of RIBBON_CONFIGS) {
+    const body = bodyMap.get(cfg.id);
+    if (!body) continue;
+    const parentBody =
+      body.parentId && body.parentId !== primaryStarId ? bodyMap.get(body.parentId) : undefined;
+    const { mesh, positions, colors } = createCrossedRibbonMesh(cfg.segments);
+    group.add(mesh);
+    ribbons.push({
+      body,
+      parentBody,
+      mesh,
+      positions,
+      colors,
+      segments: cfg.segments,
+      trailSimSpan: cfg.trailSimSpan,
+      baseHalfWidth: cfg.halfWidth,
+      headColor: new THREE.Color(cfg.headHex),
+      midColor: new THREE.Color(cfg.midHex),
+      tailColor: new THREE.Color(cfg.tailHex),
+    });
+    ribbonPointScratch.push(
+      Array.from({ length: cfg.segments + 1 }, () => new THREE.Vector3()),
+    );
+  }
+
+  // 6. 600 Velocity-Aligned Streaming Interstellar Star & Galactic Dust Streaks
+  const STAR_COUNT = 600;
+  const starPositions = new Float32Array(STAR_COUNT * 2 * 3);
+  const starColors = new Float32Array(STAR_COUNT * 2 * 3);
+  const starOffsets: { u: number; v: number; along: number; speedMult: number; len: number }[] = [];
+
+  // Orthonormal plane perpendicular to GALACTIC_TANGENT
+  const perpU = new THREE.Vector3(1, 0, 0);
+  const perpV = new THREE.Vector3().crossVectors(GALACTIC_TANGENT, perpU).normalize();
+  const starPalette = [
+    new THREE.Color('#ffffff'),
+    new THREE.Color('#bae6fd'),
+    new THREE.Color('#fde68a'),
+    new THREE.Color('#c7d2fe'),
+  ];
+
+  // Deterministic pseudo-random distribution so 60 FPS GPU renders are 100% consistent
+  let seed = 133791;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let i = 0; i < STAR_COUNT; i++) {
+    const angle = nextRand() * Math.PI * 2;
+    const radius = 26 + Math.pow(nextRand(), 0.72) * 260;
+    const u = Math.cos(angle) * radius;
+    const v = Math.sin(angle) * radius;
+    const along = (nextRand() - 0.5) * 560;
+    const speedMult = 0.75 + nextRand() * 0.9;
+    const len = 3.2 + nextRand() * 7.8;
+    starOffsets.push({ u, v, along, speedMult, len });
+
+    const col = starPalette[i % starPalette.length];
+    const bright = 0.45 + nextRand() * 0.55;
+    // Head vertex (bright) -> tail vertex (soft fade)
+    starColors[i * 6 + 0] = col.r * bright;
+    starColors[i * 6 + 1] = col.g * bright;
+    starColors[i * 6 + 2] = col.b * bright;
+    starColors[i * 6 + 3] = col.r * bright * 0.14;
+    starColors[i * 6 + 4] = col.g * bright * 0.14;
+    starColors[i * 6 + 5] = col.b * bright * 0.14;
+  }
+
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+  starGeo.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
+  const starLines = new THREE.LineSegments(
+    starGeo,
+    new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  starLines.frustumCulled = false;
+  group.add(starLines);
+
+  const sunWakeHead = new THREE.Color('#ffffff');
+  const sunWakeMid = new THREE.Color('#f59e0b');
+  const sunWakeTail = new THREE.Color('#7c2d12');
+
+  const sunFutureHead = new THREE.Color('#fef08a');
+  const sunFutureMid = new THREE.Color('#fbbf24');
+  const sunFutureTail = new THREE.Color('#38bdf8');
+
+  const _sunOff = new THREE.Vector3();
+  const _pulseNext = new THREE.Vector3();
+  const _pulseDir = new THREE.Vector3();
+  const _upAxis = new THREE.Vector3(0, 1, 0);
+
+  let elapsed = 0;
+
+  const update = (dt: number) => {
+    elapsed += dt;
+    corona.update(dt);
+
+    // Smooth cinematic unfurl over the first 2.6 seconds when helical mode engages
+    const rawBloom = Math.min(1, elapsed / 2.6);
+    const bloom = rawBloom * rawBloom * (3 - 2 * rawBloom);
+
+    const simTime = getSimTime();
+    const simSpeed = Math.max(0.5, getSimSpeed());
+
+    // Update Bow Shock shader & slipstream filaments
+    bowShellMat.uniforms.uTime.value = elapsed;
+    bowShellMat.uniforms.uOpacity.value = bloom * 0.92;
+    for (let i = 0; i < slipstreamMats.length; i++) {
+      slipstreamMats[i].opacity =
+        bloom * (0.24 + 0.14 * Math.sin(elapsed * 2.6 + i * 0.8));
+    }
+
+    // 1. Update Sun's curved trailing wake ribbon (0 -> -260 sim-sec)
+    const sunWakeSpan = 260;
+    for (let i = 0; i <= SUN_WAKE_SEGS; i++) {
+      const f = i / SUN_WAKE_SEGS;
+      computeSunGalacticPoint(-f * sunWakeSpan, bloom, sunWakePts[i]);
+    }
+    writeRibbonVertices(
+      sunWakePts,
+      sunWake.positions,
+      sunWake.colors,
+      1.35 * bloom,
+      sunWakeHead,
+      sunWakeMid,
+      sunWakeTail,
+      0.65,
+      1.15,
+    );
+    (sunWake.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (sunWake.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+
+    // 2. Update Sun's curved future galactic revolving arc (0 -> +96 sim-sec)
+    const sunFutureSpan = 96;
+    for (let i = 0; i <= SUN_FUTURE_SEGS; i++) {
+      const f = i / SUN_FUTURE_SEGS;
+      computeSunGalacticPoint(f * sunFutureSpan, bloom, sunFuturePts[i]);
+    }
+    writeRibbonVertices(
+      sunFuturePts,
+      sunFuture.positions,
+      sunFuture.colors,
+      0.56 * bloom,
+      sunFutureHead,
+      sunFutureMid,
+      sunFutureTail,
+      0.55,
+      0.85,
+    );
+    (sunFuture.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (sunFuture.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+
+    // Animate 16 directional photon pulses surging forward along the Sun's future curved trajectory
+    for (let i = 0; i < futurePulses.length; i++) {
+      const p = futurePulses[i];
+      p.phase = (p.phase + dt * 0.24 * Math.min(2.2, 0.7 + simSpeed * 0.18)) % 1;
+      const tSim = 5 + p.phase * (sunFutureSpan - 8);
+      computeSunGalacticPoint(tSim, bloom, p.mesh.position);
+      computeSunGalacticPoint(tSim + 1.2, bloom, _pulseNext);
+      _pulseDir.subVectors(_pulseNext, p.mesh.position);
+      if (_pulseDir.lengthSq() > 1e-6) {
+        _pulseDir.normalize();
+        p.mesh.quaternion.setFromUnitVectors(_upAxis, _pulseDir);
+      }
+      const env = Math.sin(p.phase * Math.PI);
+      p.mat.opacity = bloom * env * 0.85;
+      p.mesh.scale.setScalar(0.65 + env * 0.55);
+    }
+
+    // 3. Update ALL planetary + Moon + Titan 3D helical corkscrew ribbons
+    for (let rIdx = 0; rIdx < ribbons.length; rIdx++) {
+      const r = ribbons[rIdx];
+      const pts = ribbonPointScratch[rIdx];
+      const def = r.body;
+      const parent = r.parentBody;
+      const segs = r.segments;
+
+      for (let i = 0; i <= segs; i++) {
+        const f = i / segs;
+        const tau = f * r.trailSimSpan * bloom;
+        const pastTime = simTime - tau;
+
+        computeSunGalacticPoint(-tau, 1.0, _sunOff);
+
+        if (parent) {
+          // Epicyclic double-helix (Moon around Earth, Titan around Saturn)
+          const parentAngle = parent.initialPhaseRad + pastTime * parent.orbitSpeed;
+          const pPos = computeOrbitalPosition(
+            parent.orbitRadius,
+            parent.orbitEccentricity,
+            parent.orbitInclinationDeg,
+            parentAngle,
+            parent.orbitLongitudeAscendingNodeDeg ?? 0,
+            parent.orbitArgumentOfPeriapsisDeg ?? 0,
+          );
+          const moonAngle = def.initialPhaseRad + pastTime * def.orbitSpeed;
+          const mPos = computeSubOrbitPosition(
+            pPos,
+            def.orbitRadius,
+            def.orbitEccentricity,
+            def.orbitInclinationDeg,
+            moonAngle,
+            def.orbitLongitudeAscendingNodeDeg ?? 0,
+            def.orbitArgumentOfPeriapsisDeg ?? 0,
+          );
+          pts[i].set(mPos.x + _sunOff.x, mPos.y + _sunOff.y, mPos.z + _sunOff.z);
+        } else {
+          const angle = def.initialPhaseRad + pastTime * def.orbitSpeed;
+          const pos = computeOrbitalPosition(
+            def.orbitRadius,
+            def.orbitEccentricity,
+            def.orbitInclinationDeg,
+            angle,
+            def.orbitLongitudeAscendingNodeDeg ?? 0,
+            def.orbitArgumentOfPeriapsisDeg ?? 0,
+          );
+          pts[i].set(pos.x + _sunOff.x, pos.y + _sunOff.y, pos.z + _sunOff.z);
+        }
+      }
+
+      writeRibbonVertices(
+        pts,
+        r.positions,
+        r.colors,
+        r.baseHalfWidth * Math.max(0.25, bloom),
+        r.headColor,
+        r.midColor,
+        r.tailColor,
+        0.68,
+        1.1,
+      );
+      (r.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (r.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // 4. Stream interstellar starfield streaks opposite to GALACTIC_TANGENT
+    const streamStep = dt * 36 * bloom * (0.65 + simSpeed * 0.22);
+    const streakScale = 0.25 + 1.15 * bloom;
+    for (let i = 0; i < STAR_COUNT; i++) {
+      const s = starOffsets[i];
+      s.along -= streamStep * s.speedMult;
+      if (s.along < -280) {
+        s.along += 560;
+      }
+      const hx = perpU.x * s.u + perpV.x * s.v + GALACTIC_TANGENT.x * s.along;
+      const hy = perpU.y * s.u + perpV.y * s.v + GALACTIC_TANGENT.y * s.along;
+      const hz = perpU.z * s.u + perpV.z * s.v + GALACTIC_TANGENT.z * s.along;
+      const tailLen = s.len * streakScale;
+
+      starPositions[i * 6 + 0] = hx;
+      starPositions[i * 6 + 1] = hy;
+      starPositions[i * 6 + 2] = hz;
+      starPositions[i * 6 + 3] = hx - GALACTIC_TANGENT.x * tailLen;
+      starPositions[i * 6 + 4] = hy - GALACTIC_TANGENT.y * tailLen;
+      starPositions[i * 6 + 5] = hz - GALACTIC_TANGENT.z * tailLen;
+    }
+    (starGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+  };
+
+  // Run one initial tick so geometry is populated on frame 0
+  update(0.016);
+
+  return { group, update };
+}
+
 
 

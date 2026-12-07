@@ -699,13 +699,16 @@ export class ChapterVideoRecorder {
       ctx.restore();
     }
 
-    // Synchronized word-level subtitle strip at the bottom safe zone (matches live HUD, auto-fits narrow 4:5/9:16 frames)
+    // Synchronized word-level subtitle strip at the bottom safe zone (skipped cleanly for silent visual-only shots)
+    const subtitleText = (overlay.spokenScript ?? '').trim();
     const subtitleChunk =
       overlay.wordTimestamps &&
       overlay.wordTimestamps.length > 0 &&
       overlay.chapterTimeSec !== undefined
         ? getWordChunkAtTime(overlay.wordTimestamps, overlay.chapterTimeSec, 4)
-        : getViralCaptionChunk(overlay.spokenScript || overlay.narrative, overlay.shotProgress01, 4);
+        : subtitleText
+          ? getViralCaptionChunk(subtitleText, overlay.shotProgress01, 4)
+          : { words: [], activeWordIndex: -1 };
 
     if (subtitleChunk.words.length > 0 && !overlay.showThankYouOutro) {
       ctx.save();

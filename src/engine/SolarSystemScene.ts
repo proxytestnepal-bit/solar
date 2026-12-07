@@ -41,10 +41,15 @@ import {
   createGreenhouseTrapGroup,
   createHeatEscapeGroup,
   createMagnetosphereGroup,
+  createMarsIceWaterGroup,
+  createMarsOlympusVallesGroup,
+  createMarsRustDustGroup,
+  createMarsSolarStripGroup,
   createMilkyWayBackdrop,
   createPressureCrusherGroup,
   createRetrogradeSpinGroup,
   createSolarCoronaFlares,
+  createSolarHelicalMotionGroup,
   createSpiralGalaxyBackdrop,
   createVolcanicPlumeGroup,
 } from './visualEffects';
@@ -259,7 +264,7 @@ export class SolarSystemScene {
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
     this.controls.minDistance = 0.9;
-    this.controls.maxDistance = 360;
+    this.controls.maxDistance = 540;
     this.controls.rotateSpeed = 0.7;
     this.controls.zoomSpeed = 0.9;
 
@@ -429,9 +434,11 @@ export class SolarSystemScene {
       return;
     }
 
-    // Fast path: staying in motion-graphics across shots keeps the Milky Way dome,
-    // solar corona flares, cyan Earth arc, and golden asteroid ribbon seamlessly alive
-    if (mode === 'motion-graphics' && this.activeVfx.mode === 'motion-graphics') {
+    // Fast path: staying in motion-graphics or solar-helical across shots keeps trails & flares seamlessly alive
+    if (
+      (mode === 'motion-graphics' && this.activeVfx.mode === 'motion-graphics') ||
+      (mode === 'solar-helical' && this.activeVfx.mode === 'solar-helical')
+    ) {
       this.activeVfx.bodyId = targetBodyId;
       this.updateOrbitHighlights();
       return;
@@ -445,6 +452,11 @@ export class SolarSystemScene {
 
     if (mode === 'motion-graphics') {
       this.activateMotionGraphicsMode(targetBodyId);
+      return;
+    }
+
+    if (mode === 'solar-helical') {
+      this.activateSolarHelicalMode(targetBodyId);
       return;
     }
 
@@ -602,14 +614,18 @@ export class SolarSystemScene {
       return;
     }
 
-    // Cinematic Venus & Mercury comparative motion-graphics modes (with Milky Way sky dome)
+    // Cinematic comparative motion-graphics modes (with Milky Way sky dome)
     if (
       mode === 'heat-escape' ||
       mode === 'greenhouse-trap' ||
       mode === 'cloud-mirror' ||
       mode === 'retrograde-spin' ||
       mode === 'venus-volcanic' ||
-      mode === 'pressure-crusher'
+      mode === 'pressure-crusher' ||
+      mode === 'mars-rust-dust' ||
+      mode === 'mars-olympus-valles' ||
+      mode === 'mars-solar-strip' ||
+      mode === 'mars-ice-water'
     ) {
       if (!this.milkyWayBackdrop) {
         this.milkyWayBackdrop = createMilkyWayBackdrop();
@@ -689,6 +705,46 @@ export class SolarSystemScene {
           bodyId: effectiveId,
           object: fx.group,
           parent: runtime.group,
+          update: fx.update,
+        };
+      } else if (mode === 'mars-rust-dust') {
+        const fx = createMarsRustDustGroup(r);
+        runtime.tiltGroup.add(fx.group);
+        this.activeVfx = {
+          mode,
+          bodyId: effectiveId,
+          object: fx.group,
+          parent: runtime.tiltGroup,
+          update: fx.update,
+        };
+      } else if (mode === 'mars-olympus-valles') {
+        const fx = createMarsOlympusVallesGroup(r);
+        runtime.tiltGroup.add(fx.group);
+        this.activeVfx = {
+          mode,
+          bodyId: effectiveId,
+          object: fx.group,
+          parent: runtime.tiltGroup,
+          update: fx.update,
+        };
+      } else if (mode === 'mars-solar-strip') {
+        const fx = createMarsSolarStripGroup(r, getSunVector);
+        runtime.group.add(fx.group);
+        this.activeVfx = {
+          mode,
+          bodyId: effectiveId,
+          object: fx.group,
+          parent: runtime.group,
+          update: fx.update,
+        };
+      } else if (mode === 'mars-ice-water') {
+        const fx = createMarsIceWaterGroup(r);
+        runtime.tiltGroup.add(fx.group);
+        this.activeVfx = {
+          mode,
+          bodyId: effectiveId,
+          object: fx.group,
+          parent: runtime.tiltGroup,
           update: fx.update,
         };
       }
@@ -778,6 +834,31 @@ export class SolarSystemScene {
       bodyId: targetBodyId,
       object: null,
       parent: null,
+    };
+
+    this.updateOrbitHighlights();
+  }
+
+  private activateSolarHelicalMode(targetBodyId: string | null): void {
+    if (!this.milkyWayBackdrop) {
+      this.milkyWayBackdrop = createMilkyWayBackdrop();
+      this.scene.add(this.milkyWayBackdrop);
+    }
+    this.milkyWayBackdrop.visible = true;
+
+    const helical = createSolarHelicalMotionGroup(
+      this.currentSystem.bodies,
+      this.currentSystem.primaryStarId,
+      () => this.simTime,
+      () => this.simSpeed,
+    );
+    this.systemRoot.add(helical.group);
+    this.activeVfx = {
+      mode: 'solar-helical',
+      bodyId: targetBodyId,
+      object: helical.group,
+      parent: this.systemRoot,
+      update: helical.update,
     };
 
     this.updateOrbitHighlights();
@@ -999,11 +1080,17 @@ export class SolarSystemScene {
       mode === 'cloud-mirror' ||
       mode === 'retrograde-spin' ||
       mode === 'venus-volcanic' ||
-      mode === 'pressure-crusher'
+      mode === 'pressure-crusher' ||
+      mode === 'mars-rust-dust' ||
+      mode === 'mars-olympus-valles' ||
+      mode === 'mars-solar-strip' ||
+      mode === 'mars-ice-water' ||
+      mode === 'solar-helical'
     );
   }
 
   private updateOrbitHighlights(): void {
+    const isHelical = this.activeVfx.mode === 'solar-helical';
     const isMotionGraphics = this.isCinematicVfxMode(this.activeVfx.mode);
     for (const runtime of this.bodies.values()) {
       if (!runtime.orbitLine) continue;
@@ -1011,7 +1098,10 @@ export class SolarSystemScene {
       const isSelected = runtime.def.id === this.focusedBodyId;
       const isSecondary =
         runtime.def.category === 'moon' || runtime.def.category === 'satellite';
-      if (isSelected) {
+      if (isHelical) {
+        // Keep flat orbital rings whisper-subtle so the glowing 3D helical corkscrews dominate
+        mat.opacity = isSecondary ? 0.08 : 0.14;
+      } else if (isSelected) {
         mat.opacity = 0.95;
       } else if (isMotionGraphics) {
         mat.opacity = isSecondary ? 0.56 : 0.72;
@@ -1110,8 +1200,26 @@ export class SolarSystemScene {
       this.orbitDriftRadPerSec = opts?.orbitDriftRadPerSec ?? 0;
       const dist = opts?.distanceMultiplier ?? 102;
       const elev = opts?.elevationOffsetRatio ?? 0.52;
-      this.targetLookAt.set(ov.target[0], ov.target[1], ov.target[2]);
-      this.targetCameraPos.set(0, dist * elev, dist * 0.88);
+      const az = opts?.sunRelativeAzimuthRad ?? Math.PI / 2;
+      const horizDist = dist * 0.88;
+      if (this.activeVfx.mode === 'solar-helical') {
+        const lookX = -dist * 0.06;
+        const lookY = -dist * 0.22;
+        const lookZ = dist * 0.12;
+        this.targetLookAt.set(lookX, lookY, lookZ);
+        this.targetCameraPos.set(
+          lookX + Math.cos(az) * horizDist,
+          lookY + dist * elev,
+          lookZ + Math.sin(az) * horizDist,
+        );
+      } else {
+        this.targetLookAt.set(ov.target[0], ov.target[1], ov.target[2]);
+        this.targetCameraPos.set(
+          Math.cos(az) * horizDist,
+          dist * elev,
+          Math.sin(az) * horizDist,
+        );
+      }
       this.cameraTransitionActive = true;
       return;
     }

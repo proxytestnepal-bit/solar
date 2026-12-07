@@ -1,9 +1,11 @@
+import { Power } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomControlDock } from './components/BottomControlDock';
 import { ChapterCinemaHud } from './components/ChapterCinemaHud';
 import { ChaptersModal } from './components/ChaptersModal';
 import { FactSheetDrawer } from './components/FactSheetDrawer';
 import { MissionsModal } from './components/MissionsModal';
+import { ObservatoryLaunchpad } from './components/ObservatoryLaunchpad';
 import { ProgressModal } from './components/ProgressModal';
 import { SearchPalette } from './components/SearchPalette';
 import { ActiveNavSection, TopBar } from './components/TopBar';
@@ -46,6 +48,7 @@ import {
   loadProgress,
   markIdUnique,
   resolveChapterFromUrl,
+  resolveFullRealModeFromUrl,
   resolveNarrationLanguageFromUrl,
   saveProgress,
 } from './utils/astronomy';
@@ -56,6 +59,7 @@ interface DeterministicPrepareOptions {
   aspectRatio?: ExportAspectRatio;
   captionStyle?: CaptionStyle;
   creatorHandle?: string;
+  detailMode?: SceneDetailMode;
 }
 
 interface DeterministicPrepareResult {
@@ -97,6 +101,43 @@ export default function App() {
   const musicRef = useRef<ProceduralMusicEngine | null>(null);
   const recorderRef = useRef<ChapterVideoRecorder | null>(null);
 
+  const pendingSceneActionRef = useRef<(() => void) | null>(null);
+
+  const initialFullRealMode = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      resolveFullRealModeFromUrl(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash,
+      ),
+    [],
+  );
+
+  // On-demand 3D Engine State: stay on zero-GPU Launchpad homepage in preview until launched,
+  // deep-linked to a chapter, or opened in real/full URL mode (?mode=real, ?real=1, ?preview=0, /real)
+  const [sceneActive, setSceneActive] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    if (initialFullRealMode) return true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1' || params.get('view') === '3d') {
+        return true;
+      }
+    } catch {
+      // Ignore malformed query
+    }
+    return Boolean(
+      resolveChapterFromUrl(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash,
+        CHAPTERS,
+      ),
+    );
+  });
+  const [sceneMountSeq, setSceneMountSeq] = useState<number>(0);
+
   // Core Explorer State
   const [progress, setProgress] = useState<UserProgress>(() => loadProgress());
   const [activeNav, setActiveNav] = useState<ActiveNavSection>('explore');
@@ -116,7 +157,9 @@ export default function App() {
     showLabels: true,
     showMoonsAndSatellites: true,
   });
-  const [detailMode, setDetailMode] = useState<SceneDetailMode>('relevant');
+  const [detailMode, setDetailMode] = useState<SceneDetailMode>(() =>
+    initialFullRealMode ? 'all' : 'relevant',
+  );
   const [detailOverrides, setDetailOverrides] = useState<DetailOverrideMap>({});
 
   // Modals
@@ -258,6 +301,14 @@ export default function App() {
     (bodyId: string, opts?: { openDrawer?: boolean; pace?: CameraPace }) => {
       const lookup = getCelestialBodyById(bodyId);
       if (!lookup) return;
+      if (!sceneRef.current) {
+        pendingSceneActionRef.current = () => {
+          selectBodyInScene(bodyId, opts);
+        };
+        setActiveSystemId(lookup.system.id);
+        setSceneActive(true);
+        return;
+      }
       const { body, system } = lookup;
 
       if (system.id !== activeSystemIdRef.current) {
@@ -288,14 +339,15 @@ export default function App() {
     [recordBodyExplored],
   );
 
-  // Mount WebGL Scene, Music Engine, and Video Recorder ONCE
+  // Mount/Dispose WebGL Scene, Music Engine, and Video Recorder strictly on demand (when sceneActive === true)
   useEffect(() => {
+    if (!sceneActive) return;
     if (!canvasMountRef.current || !labelLayerRef.current) return;
 
     const engine = new SolarSystemScene({
       container: canvasMountRef.current,
       labelLayer: labelLayerRef.current,
-      initialSystemId: 'sol',
+      initialSystemId: activeSystemIdRef.current,
       onSelectBody: (bodyId) => {
         selectBodyInScene(bodyId, { openDrawer: true });
       },
@@ -319,6 +371,8 @@ export default function App() {
     const recorder = new ChapterVideoRecorder();
     recorderRef.current = recorder;
 
+    setSceneMountSeq((seq) => seq + 1);
+
     return () => {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -334,24 +388,34 @@ export default function App() {
       musicRef.current = null;
       recorderRef.current = null;
     };
-  }, [selectBodyInScene]);
+  }, [sceneActive, selectBodyInScene]);
 
-  // Sync simple simulation parameters into the Three.js scene
+  // Execute any queued chapter/body/studio launch once the 3D scene finishes mounting
+  useEffect(() => {
+    if (!sceneActive || sceneMountSeq === 0 || !sceneRef.current) return;
+    const pending = pendingSceneActionRef.current;
+    if (pending) {
+      pendingSceneActionRef.current = null;
+      pending();
+    }
+  }, [sceneActive, sceneMountSeq]);
+
+  // Sync simulation parameters & full/relevant detail mode into the Three.js scene (including right after mount)
   useEffect(() => {
     sceneRef.current?.setPaused(paused);
-  }, [paused]);
+  }, [paused, sceneMountSeq]);
 
   useEffect(() => {
     sceneRef.current?.setSimulationSpeed(simSpeed);
-  }, [simSpeed]);
+  }, [simSpeed, sceneMountSeq]);
 
   useEffect(() => {
     sceneRef.current?.setCameraPace(cameraPace);
-  }, [cameraPace]);
+  }, [cameraPace, sceneMountSeq]);
 
   useEffect(() => {
     sceneRef.current?.setDisplayOptions(displayOptions);
-  }, [displayOptions]);
+  }, [displayOptions, sceneMountSeq]);
 
   useEffect(() => {
     const chapterForced = activeChapter?.alwaysDetailedBodyIds;
@@ -364,7 +428,7 @@ export default function App() {
       merged[id] = 'full';
     }
     sceneRef.current?.setDetailConfig(detailMode, merged);
-  }, [detailMode, detailOverrides, activeChapter]);
+  }, [detailMode, detailOverrides, activeChapter, sceneMountSeq]);
 
   useEffect(() => {
     musicRef.current?.setVolume(musicVolume);
@@ -602,6 +666,15 @@ export default function App() {
       chapter: Chapter,
       opts?: { autoMusic?: boolean; language?: NarrationLanguage },
     ) => {
+      if (!sceneRef.current) {
+        pendingSceneActionRef.current = () => {
+          handleStartChapter(chapter, opts);
+        };
+        setActiveNav('explore');
+        setActiveSystemId(chapter.systemId);
+        setSceneActive(true);
+        return;
+      }
       const canonicalBase = CHAPTERS.find((c) => c.id === chapter.id) ?? chapter;
       if (opts?.language) {
         setNarrationLanguage(opts.language);
@@ -675,6 +748,9 @@ export default function App() {
       if (shouldStartAudio) {
         musicRef.current?.play(desiredTrack, 0);
         setIsPreviewingMusic(false);
+      } else if (desiredTrack === 'none') {
+        musicRef.current?.stop();
+        setIsPreviewingMusic(false);
       }
     },
     [
@@ -703,9 +779,10 @@ export default function App() {
     [handleStartChapter],
   );
 
-  // Deep-link URL auto-start: visiting /chapter2, /chapter2?lang=ne, /chapter2/ne, /venus/ne, ?chapter=2, #chapter2 etc. starts that chapter immediately
+  // Deep-link URL auto-start: visiting /chapter2, /chapter3, /mars/ne, /venus/ne, ?chapter=3, #chapter3 etc. starts that chapter immediately once 3D mounts
   useEffect(() => {
     if (initialUrlHandledRef.current || typeof window === 'undefined') return;
+    if (!sceneActive || sceneMountSeq === 0 || !sceneRef.current) return;
     initialUrlHandledRef.current = true;
     const matched = resolveChapterFromUrl(
       window.location.pathname,
@@ -721,7 +798,7 @@ export default function App() {
     if (matched) {
       handleStartChapter(matched, { autoMusic: true, language: urlLang });
     }
-  }, [handleStartChapter]);
+  }, [handleStartChapter, sceneActive, sceneMountSeq]);
 
   // If browser autoplay policy blocked sound on direct URL load, unlock narration on first user click
   useEffect(() => {
@@ -923,7 +1000,7 @@ export default function App() {
         shotTitle: shot.title,
         shotSubtitle: shot.subtitle,
         narrative: shot.narrative,
-        spokenScript: shot.spokenScript || shot.narrative,
+        spokenScript: shot.spokenScript ?? shot.narrative,
         shotProgress01: liveProgress01,
         chapterTimeSec: t,
         wordTimestamps: ch.wordTimestamps,
@@ -1140,6 +1217,13 @@ export default function App() {
     window.__heliosRenderApi = {
       getRendererInfo: () => sceneRef.current?.getRendererInfo() ?? null,
       prepareDeterministicChapter: async (opts = {}) => {
+        if (!sceneRef.current || !recorderRef.current) {
+          setSceneActive(true);
+          const deadline = Date.now() + 15000;
+          while ((!sceneRef.current || !recorderRef.current) && Date.now() < deadline) {
+            await new Promise((resolve) => window.setTimeout(resolve, 25));
+          }
+        }
         const scene = sceneRef.current;
         const recorder = recorderRef.current;
         if (!scene || !recorder) {
@@ -1195,14 +1279,21 @@ export default function App() {
           }
         }
 
-        // Force full detail on featured chapter planets & immediate neighbors
+        // Render ALL celestial bodies, moons, rings, atmospheres & features at full detail by default in GPU export
         const forcedDetails: DetailOverrideMap = {};
         if (syncedChapter.alwaysDetailedBodyIds) {
           for (const id of syncedChapter.alwaysDetailedBodyIds) {
             forcedDetails[id] = 'full';
           }
         }
-        scene.setDetailConfig('relevant', forcedDetails);
+        const effectiveDetailMode: SceneDetailMode = opts.detailMode ?? 'all';
+        setDetailMode(effectiveDetailMode);
+        scene.setDisplayOptions({
+          showOrbits: true,
+          showLabels: true,
+          showMoonsAndSatellites: true,
+        });
+        scene.setDetailConfig(effectiveDetailMode, forcedDetails);
 
         // Lock refs and scene into deterministic frame-stepping mode
         deterministicExportRef.current = true;
@@ -1235,8 +1326,9 @@ export default function App() {
           (sum, s) => sum + s.durationSec,
           0,
         );
-        const audioFilePath = audioUrl.startsWith('/assets/')
-          ? `public${audioUrl}`
+        const cleanAudioUrl = audioUrl.split(/[?#]/)[0];
+        const audioFilePath = cleanAudioUrl.startsWith('/assets/')
+          ? `public${cleanAudioUrl}`
           : null;
 
         return {
@@ -1384,13 +1476,48 @@ export default function App() {
       setDetailOverrides({});
       setSelectedBodyId(null);
       setFactSheetOpen(false);
-      sceneRef.current?.switchSystem(item.systemId);
+      if (sceneRef.current) {
+        sceneRef.current.switchSystem(item.systemId);
+      } else {
+        setSceneActive(true);
+      }
       return;
     }
 
     if (item.bodyId) {
       selectBodyInScene(item.bodyId, { openDrawer: true });
     }
+  };
+
+  const handleLaunchSolarSystem = (systemId = 'sol') => {
+    setActiveNav('explore');
+    setActiveSystemId(systemId);
+    if (sceneRef.current) {
+      sceneRef.current.switchSystem(systemId);
+    } else {
+      setSceneActive(true);
+    }
+  };
+
+  const handleStop3dScene = () => {
+    ttsRequestSeqRef.current++;
+    setTtsStatus('idle');
+    setTtsError(null);
+    if (isRecording) handleStopRecording();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    musicRef.current?.stop();
+    setIsPreviewingMusic(false);
+    setActiveChapter(null);
+    setChapterPlaying(false);
+    setChapterHudVisible(false);
+    setFactSheetOpen(false);
+    setSelectedBodyId(null);
+    setVisualEffect('normal');
+    setVideoStudioOpen(false);
+    setSimSpeed(1);
+    setSceneActive(false);
   };
 
   const handleSelectSystem = (systemId: string) => {
@@ -1402,7 +1529,11 @@ export default function App() {
     setDetailOverrides({});
     setSelectedBodyId(null);
     setFactSheetOpen(false);
-    sceneRef.current?.switchSystem(systemId);
+    if (sceneRef.current) {
+      sceneRef.current.switchSystem(systemId);
+    } else {
+      setSceneActive(true);
+    }
   };
 
   const handleResetOverview = () => {
@@ -1459,6 +1590,8 @@ export default function App() {
   return (
     <div
       className="relative w-full h-full overflow-hidden bg-[#060911] text-slate-100"
+      data-scene-active={sceneActive ? 'true' : 'false'}
+      data-real-mode={detailMode === 'all' ? 'true' : 'false'}
       data-system={activeSystemId}
       data-selected-body={selectedBodyId ?? ''}
       data-detail-mode={detailMode}
@@ -1466,19 +1599,53 @@ export default function App() {
       data-chapter-active={activeChapter ? activeChapter.id : ''}
       data-recording={isRecording ? 'true' : 'false'}
     >
-      {/* Dedicated Isolated WebGL Canvas Mount */}
-      <div
-        ref={canvasMountRef}
-        data-testid="solar-system-canvas-mount"
-        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
-      />
+      {/* Zero-GPU Standby Launchpad Homepage (Default until user launches 3D or a chapter) */}
+      {!sceneActive && (
+        <ObservatoryLaunchpad
+          completedChapterIds={progress.completedChapterIds}
+          exploredBodyCount={progress.exploredBodyIds.length}
+          onLaunchSolarSystem={handleLaunchSolarSystem}
+          onLaunchChapter={(chapter, language) =>
+            handleStartChapter(chapter, {
+              autoMusic:
+                chapter.defaultMusicTrack === 'saved-solar-moons' ||
+                chapter.defaultMusicTrack === 'gemini-tts',
+              ...(language ? { language } : {}),
+            })
+          }
+          onRecordChapter={(chapter) => {
+            setStudioChapterId(chapter.id);
+            if (chapter.defaultMusicTrack) setMusicTrack(chapter.defaultMusicTrack);
+            if (chapter.defaultCaptionStyle) setCaptionStyle(chapter.defaultCaptionStyle);
+            setRecordMode('chapter');
+            setSceneActive(true);
+            setVideoStudioOpen(true);
+          }}
+          onOpenVideoStudio={() => {
+            setSceneActive(true);
+            setVideoStudioOpen(true);
+          }}
+          onOpenMissions={() => setActiveNav('missions')}
+        />
+      )}
 
-      {/* Projected Celestial Labels Layer (Updated via Direct DOM Transforms) */}
-      <div
-        ref={labelLayerRef}
-        aria-label="Interactive 3D celestial body labels"
-        className="absolute inset-0 z-10 pointer-events-none overflow-hidden"
-      />
+      {/* Dedicated Isolated WebGL Canvas Mount (Mounted strictly on demand to save GPU/CPU) */}
+      {sceneActive && (
+        <>
+          <div
+            ref={canvasMountRef}
+            data-testid="solar-system-canvas-mount"
+            className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+          />
+
+          {/* Projected Celestial Labels Layer (Updated via Direct DOM Transforms) */}
+          <div
+            ref={labelLayerRef}
+            aria-label="Interactive 3D celestial body labels"
+            className="absolute inset-0 z-10 pointer-events-none overflow-hidden"
+          />
+        </>
+      )}
 
       {/* Top Navigation Bar (Strict 3-Zone Contract) */}
       <TopBar
@@ -1492,30 +1659,43 @@ export default function App() {
         onOpenSearch={() => setSearchOpen(true)}
       />
 
-      {/* Subtle System Context Indicator (Top-Left, Unobtrusive, Zero Pills) */}
-      <div className="fixed top-[62px] left-3 sm:top-[70px] sm:left-5 z-15 pointer-events-none max-w-[210px] sm:max-w-xs">
-        <div className="text-[10px] sm:text-[11px] font-mono-data text-slate-400 truncate">
-          {currentSystem.constellation} · {currentSystem.distanceFromEarth}
-        </div>
-        <h1 className="font-display text-base sm:text-xl font-semibold text-slate-100 leading-tight mt-0.5 truncate">
-          {currentSystem.name}
-        </h1>
-        {isRecording && (
-          <div className="mt-2 inline-flex items-center gap-2 pointer-events-auto">
-            <span className="text-xs font-mono-data font-semibold text-rose-400">
-              REC {exportAspectRatio} · {Math.floor(recordingSeconds / 60)}:
-              {(recordingSeconds % 60).toString().padStart(2, '0')}
-            </span>
+      {/* Subtle System Context Indicator + Stop 3D Control (Only when 3D Engine is active) */}
+      {sceneActive && (
+        <div className="fixed top-[62px] left-3 sm:top-[70px] sm:left-5 z-15 pointer-events-none max-w-[230px] sm:max-w-xs">
+          <div className="text-[10px] sm:text-[11px] font-mono-data text-slate-400 truncate">
+            {currentSystem.constellation} · {currentSystem.distanceFromEarth}
+          </div>
+          <h1 className="font-display text-base sm:text-xl font-semibold text-slate-100 leading-tight mt-0.5 truncate">
+            {currentSystem.name}
+          </h1>
+          {!isRecording && (
             <button
               type="button"
-              onClick={handleStopRecording}
-              className="px-2 py-0.5 text-[11px] font-medium text-white bg-rose-600 hover:bg-rose-500 rounded cursor-pointer"
+              data-testid="stop-3d-engine-btn"
+              onClick={handleStop3dScene}
+              className="mt-2 pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-amber-300 bg-[#0b111e]/90 border border-slate-700/80 hover:border-amber-400/60 rounded transition-colors whitespace-nowrap cursor-pointer"
             >
-              Stop
+              <Power className="w-3 h-3" aria-hidden="true" />
+              <span>Stop 3D · Home</span>
             </button>
-          </div>
-        )}
-      </div>
+          )}
+          {isRecording && (
+            <div className="mt-2 inline-flex items-center gap-2 pointer-events-auto">
+              <span className="text-xs font-mono-data font-semibold text-rose-400">
+                REC {exportAspectRatio} · {Math.floor(recordingSeconds / 60)}:
+                {(recordingSeconds % 60).toString().padStart(2, '0')}
+              </span>
+              <button
+                type="button"
+                onClick={handleStopRecording}
+                className="px-2 py-0.5 text-[11px] font-medium text-white bg-rose-600 hover:bg-rose-500 rounded cursor-pointer"
+              >
+                Stop
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Educational Fact Sheet Slide-Over Drawer (Always accessible when inspecting a body) */}
       {selectedLookup && factSheetOpen && (
@@ -1542,8 +1722,8 @@ export default function App() {
         />
       )}
 
-      {/* Active Chapter Cinema Playback HUD OR Standard Collapsible Bottom Dock */}
-      {activeChapter ? (
+      {/* Active Chapter Cinema Playback HUD OR Standard Collapsible Bottom Dock (Only when 3D Engine is active) */}
+      {sceneActive && (activeChapter ? (
         <ChapterCinemaHud
           chapter={activeChapter}
           shotIndex={shotIndex}
@@ -1762,7 +1942,7 @@ export default function App() {
           onOpenVideoStudio={() => setVideoStudioOpen(true)}
           isRecording={isRecording}
         />
-      )}
+      ))}
 
       {/* Search Command Palette */}
       <SearchPalette
@@ -1791,6 +1971,7 @@ export default function App() {
           if (chapter.defaultMusicTrack) setMusicTrack(chapter.defaultMusicTrack);
           if (chapter.defaultCaptionStyle) setCaptionStyle(chapter.defaultCaptionStyle);
           setRecordMode('chapter');
+          setSceneActive(true);
           setVideoStudioOpen(true);
         }}
       />

@@ -130,7 +130,12 @@ export type VisualEffectMode =
   | 'cloud-mirror'
   | 'retrograde-spin'
   | 'venus-volcanic'
-  | 'pressure-crusher';
+  | 'pressure-crusher'
+  | 'mars-rust-dust'
+  | 'mars-olympus-valles'
+  | 'mars-solar-strip'
+  | 'mars-ice-water'
+  | 'solar-helical';
 
 export type CaptionStyle = 'motion-graphics' | 'viral' | 'documentary' | 'none';
 

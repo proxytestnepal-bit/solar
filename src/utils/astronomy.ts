@@ -695,8 +695,64 @@ export function applyChapterNarrationLanguage(
 }
 
 /**
+ * Returns true when the URL explicitly requests full/real non-preview mode
+ * (e.g. `?mode=real`, `?mode=full`, `?real=1`, `?full=1`, `?preview=0`,
+ * `/real`, `/full`, `/real/mars`, `#real`).
+ * In real/full mode, the 3D solar system auto-starts immediately with ALL
+ * planets, moons, rings, atmospheres, and celestial bodies rendered at full detail.
+ */
+export function resolveFullRealModeFromUrl(
+  pathname: string,
+  search: string,
+  hash: string,
+): boolean {
+  if (search) {
+    try {
+      const params = new URLSearchParams(search);
+      const mode = (params.get('mode') || '').trim().toLowerCase();
+      if (mode === 'real' || mode === 'full' || mode === 'all' || mode === 'production') {
+        return true;
+      }
+      const realFlag = (params.get('real') || '').trim().toLowerCase();
+      if (realFlag === '1' || realFlag === 'true' || realFlag === 'yes') {
+        return true;
+      }
+      const fullFlag = (params.get('full') || '').trim().toLowerCase();
+      if (fullFlag === '1' || fullFlag === 'true' || fullFlag === 'yes') {
+        return true;
+      }
+      const previewFlag = (params.get('preview') || '').trim().toLowerCase();
+      if (previewFlag === '0' || previewFlag === 'false' || previewFlag === 'off') {
+        return true;
+      }
+      const detailFlag = (params.get('detail') || '').trim().toLowerCase();
+      if (detailFlag === 'all' || detailFlag === 'full') {
+        return true;
+      }
+    } catch {
+      // Ignore malformed search query
+    }
+  }
+
+  const candidates = [
+    hash.replace(/^#\/?/, '').trim().toLowerCase(),
+    pathname.replace(/^\/+|\/+$/g, '').trim().toLowerCase(),
+  ];
+
+  for (const seg of candidates) {
+    if (!seg) continue;
+    const parts = seg.split('/').filter(Boolean);
+    if (parts.some((p) => p === 'real' || p === 'full')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Resolves narration language from URL query/path/hash (e.g. `?lang=ne`,
- * `?lang=ne-NP`, `/chapter2/ne`, `/venus/ne`, `#chapter2/ne`). Defaults to `'en-US'`.
+ * `?lang=ne-NP`, `/chapter2/ne`, `/venus/ne`, `/real/mars/ne`, `#chapter2/ne`). Defaults to `'en-US'`.
  */
 export function resolveNarrationLanguageFromUrl(
   pathname: string,
@@ -725,7 +781,12 @@ export function resolveNarrationLanguageFromUrl(
 
   for (const seg of pathAndHash) {
     if (!seg) continue;
-    if (/(?:^|\/)(?:ne|ne-np|nepali)$/.test(seg) || /-(?:ne|nepali)$/.test(seg)) {
+    const cleaned = seg
+      .split('/')
+      .filter((p) => p && p !== 'real' && p !== 'full')
+      .join('/');
+    if (!cleaned) continue;
+    if (/(?:^|\/)(?:ne|ne-np|nepali)$/.test(cleaned) || /-(?:ne|nepali)$/.test(cleaned)) {
       return 'ne-NP';
     }
   }
@@ -735,7 +796,7 @@ export function resolveNarrationLanguageFromUrl(
 
 /**
  * Resolves a chapter from URL path, query string, or hash so links like
- * `/chapter2`, `/chapter/2`, `/chapter2/ne`, `/chapter-2`, `/chapters/2`,
+ * `/chapter2`, `/chapter/2`, `/chapter2/ne`, `/real/mars/ne`, `/chapter-2`, `/chapters/2`,
  * `?chapter=2`, `#chapter2`, or `/venus/ne` auto-start that chapter immediately on page load.
  */
 export function resolveChapterFromUrl(
@@ -767,9 +828,15 @@ export function resolveChapterFromUrl(
   }
 
   for (const raw of candidates) {
-    // Strip optional trailing language segment (e.g. "/chapter2/ne" -> "chapter2")
-    const token = raw
+    // Strip optional mode ("real" / "full") and language ("ne" / "en") path segments
+    const withoutMode = raw
       .toLowerCase()
+      .split('/')
+      .filter((p) => p && p !== 'real' && p !== 'full')
+      .join('/');
+    if (!withoutMode) continue;
+
+    const token = withoutMode
       .replace(/\/(?:ne|ne-np|nepali|en|en-us|english)$/, '')
       .replace(/-(?:ne|nepali)$/, '');
 
@@ -785,7 +852,7 @@ export function resolveChapterFromUrl(
     const byId = chapters.find((c) => c.id.toLowerCase() === token);
     if (byId) return byId;
 
-    // 3. Friendly slug match (e.g. "/venus", "/solar-moons", "/earth")
+    // 3. Friendly slug match (e.g. "/venus", "/mars", "/solar-moons", "/earth")
     const slug = token.replace(/^chapters?\/|^ch\//, '');
     if (slug.length >= 3) {
       const bySlug = chapters.find(
