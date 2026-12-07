@@ -9,21 +9,38 @@ import { GoogleGenAI } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function readCliFlag(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const inline = process.argv.find((arg) => arg.startsWith(prefix));
+  return inline ? inline.slice(prefix.length) : undefined;
+}
+
+const PORT = Number(readCliFlag('--port') ?? process.env.PORT) || 3000;
+const HOST = readCliFlag('--host') ?? process.env.HOST ?? '0.0.0.0';
 const TRANSCRIBE_ENDPOINT = 'https://mukeshpokharel-testing.hf.space/transcribe';
 const ALLOWED_VOICES = new Set(['Charon', 'Kore', 'Puck', 'Fenrir', 'Zephyr']);
 const ALLOWED_LANGUAGES = new Set(['en-US', 'en-GB', 'hi-IN', 'ne-NP']);
 
-// Dedicated v1beta client required for Gemini 3.8 TTS (speechMetadata / speechConfig)
-const ttsAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+// Lazily initialized v1beta client for Gemini 3.8 TTS so server startup never fails or stalls if key is absent
+let cachedTtsAi: GoogleGenAI | null = null;
+function getTtsAi(): GoogleGenAI {
+  if (!cachedTtsAi) {
+    cachedTtsAi = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedTtsAi;
+}
 
 interface WordTimestamp {
   word: string;
@@ -399,7 +416,7 @@ async function createApp() {
         return;
       }
 
-      const ttsResponse = await ttsAi.models.generateContent({
+      const ttsResponse = await getTtsAi().models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
         contents: [
           {
@@ -495,12 +512,19 @@ async function createApp() {
     }
   });
 
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(disableHmr ? { hmr: false, watch: null } : {}),
+      },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -510,8 +534,22 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Helios Observatory server listening on http://0.0.0.0:${PORT}`);
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(`Helios Observatory server listening on http://${HOST}:${PORT}`);
+  });
+
+  const shutdown = async () => {
+    httpServer.close();
+    if (viteServer) {
+      await viteServer.close().catch(() => {});
+    }
+    process.exit(0);
+  };
+  process.once('SIGTERM', () => {
+    void shutdown();
+  });
+  process.once('SIGINT', () => {
+    void shutdown();
   });
 }
 

@@ -2397,6 +2397,9 @@ interface HelicalRibbonRuntime {
   mesh: THREE.Mesh;
   positions: Float32Array;
   colors: Float32Array;
+  spine: THREE.Line;
+  spinePositions: Float32Array;
+  spineColors: Float32Array;
   segments: number;
   trailSimSpan: number;
   baseHalfWidth: number;
@@ -2406,13 +2409,18 @@ interface HelicalRibbonRuntime {
 }
 
 /**
- * Helper: creates a crossed-plane (X-section) ribbon BufferGeometry + Mesh that looks
- * luminous and volumetric from every 3D camera angle with zero per-frame allocations.
+ * Helper: creates a dual-layer helical trail visual with zero per-frame allocations:
+ * 1. Wide crossed-plane (X-section) volumetric glowing ribbon (toneMapped: false)
+ * 2. Crisp razor-sharp centerline THREE.Line spine (toneMapped: false) guaranteed
+ *    >= 1px screen width even from 500+ units away in the wide Sagittarius A* panorama!
  */
 function createCrossedRibbonMesh(segments: number): {
   mesh: THREE.Mesh;
   positions: Float32Array;
   colors: Float32Array;
+  spine: THREE.Line;
+  spinePositions: Float32Array;
+  spineColors: Float32Array;
 } {
   // 2 orthogonal ribbon strips (A & B), each with 2 vertices per sample -> 4 vertices per sample
   const vertsPerSample = 4;
@@ -2445,15 +2453,38 @@ function createCrossedRibbonMesh(segments: number): {
   const mat = new THREE.MeshBasicMaterial({
     vertexColors: true,
     transparent: true,
-    opacity: 0.94,
+    opacity: 1.0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
-  return { mesh, positions, colors };
+  mesh.renderOrder = 5;
+
+  // Paired razor-sharp bright neon centerline spine (visible at EVERY distance)
+  const spinePositions = new Float32Array((segments + 1) * 3);
+  const spineColors = new Float32Array((segments + 1) * 3);
+  const spineGeo = new THREE.BufferGeometry();
+  spineGeo.setAttribute('position', new THREE.BufferAttribute(spinePositions, 3));
+  spineGeo.setAttribute('color', new THREE.BufferAttribute(spineColors, 3));
+
+  const spineMat = new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 1.0,
+    blending: THREE.NormalBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+
+  const spine = new THREE.Line(spineGeo, spineMat);
+  spine.frustumCulled = false;
+  spine.renderOrder = 6;
+
+  return { mesh, positions, colors, spine, spinePositions, spineColors };
 }
 
 export interface SolarHelicalController {
@@ -2462,6 +2493,8 @@ export interface SolarHelicalController {
   getSunWorldPos: (out: THREE.Vector3) => THREE.Vector3;
   getSunTangent: (out: THREE.Vector3) => THREE.Vector3;
   getGalacticNormal: (out: THREE.Vector3) => THREE.Vector3;
+  getGalacticCorePos: (out: THREE.Vector3) => THREE.Vector3;
+  getGalacticAxis: (out: THREE.Vector3) => THREE.Vector3;
   getCurrentArc: () => number;
   getPointAtArc: (arcLen: number, out: THREE.Vector3) => THREE.Vector3;
   getTangentAtArc: (arcLen: number, out: THREE.Vector3) => THREE.Vector3;
@@ -2470,14 +2503,18 @@ export interface SolarHelicalController {
 }
 
 /**
- * "How the Solar System Actually Moves" — True Moving-Sun 3D Galactic Helical Engine:
- * - The Sun PHYSICALLY launches from (0,0,0) and revolves swiftly along a sweeping curved
- *   Milky Way circular orbit (R = 380, 60° inclined to the ecliptic plane) in true world space!
- * - All planets, moons, rings, asteroid/Kuiper belts, and starlight travel with the moving Sun
- *   while carving bold, volumetric 3D helical corkscrew trails LOCKED IN GALACTIC SPACE!
- * - Fixed 3D interstellar stars (3,000), 480 interstellar speed-streaks, glowing galactic
- *   milepost gate rings every 28 units, a full 360° golden Milky Way orbital highway, and
- *   a swirling Milky Way Galactic Core provide unmistakable visual velocity & revolution.
+ * "How the Solar System Actually Moves" — Sagittarius A* Supermassive Black Hole
+ * + Fast-Orbiting 3D Galactic Helical Solar System Engine:
+ * - Places a dramatic 3D Sagittarius A* Supermassive Black Hole (pitch-black Event Horizon,
+ *   incandescent Photon Ring, swirling Keplerian Relativistic Accretion Disk, Gargantua-style
+ *   Gravitational Lensing Arch, Twin Relativistic Polar Jets, and a 6,000-star 4-arm Milky Way
+ *   Spiral Galaxy) right at the exact center of the Sun's circular galactic orbit (R = 195).
+ * - The Sun physically launches from (0,0,0) and whips VERY FAST (>1 full 360°+ revolution over 60s)
+ *   around Sagittarius A* carrying the ENTIRE full-detail Solar System (all 8 planets, Pluto,
+ *   moons, rings, belts, spacecraft).
+ * - Every planet and key moon carves dual-layer ULTRA-VISIBLE neon 3D corkscrew trails
+ *   (wide toneMapped:false volumetric glowing ribbon + razor-sharp centerline THREE.Line spine)
+ *   locked in galactic world space so the spirals blaze unmistakably at every camera distance!
  */
 export function createSolarHelicalMotionGroup(
   bodies: CelestialBody[],
@@ -2489,10 +2526,11 @@ export function createSolarHelicalMotionGroup(
 
   // Real Solar System ecliptic tilt to galactic direction of motion (~60.2 deg)
   const T0 = new THREE.Vector3(0, 0.8660254, -0.5).normalize(); // Initial forward tangent at theta=0
-  const N0 = new THREE.Vector3(-1, 0, 0); // Inward radial vector toward Milky Way Galactic Center
-  const GALACTIC_RADIUS = 380; // Sweeps ~108° visible curved Milky Way arc across the 60s showcase!
-  const SUN_GALACTIC_SPEED = 2.65; // Fast, unmistakable forward velocity (~14 units/sec at timeScale=5.2)
-  const RAMP_SIM_SEC = 4.5; // Snappy C2 ignition right as Shot 2 starts
+  const N0 = new THREE.Vector3(-1, 0, 0); // Inward radial vector pointing straight to Sagittarius A*
+  const B0 = new THREE.Vector3().crossVectors(T0, N0).normalize(); // Galactic north polar axis
+  const GALACTIC_RADIUS = 195; // Tight enough to frame Sagittarius A* + whole Solar System together, cleanly clearing Pluto (112) & accretion disk (66)!
+  const SUN_GALACTIC_SPEED = 3.25; // Produces ~1.8:1 textbook helical coils & sweeps >420° fast around Sagittarius A* over 60s!
+  const RAMP_SIM_SEC = 2.6; // Snappy C2 ignition right as Shot 2 starts
 
   const startSimTime = getSimTime();
 
@@ -2501,7 +2539,7 @@ export function createSolarHelicalMotionGroup(
   const primaryStar = bodyMap.get(primaryStarId);
   const sunRadius = primaryStar ? primaryStar.radius : 5.2;
 
-  // Smooth C2 arc-length function s(simTime): 0 before launch, snappy ramp, then brisk cruise
+  // Smooth C2 arc-length function s(simTime): 0 before launch, snappy ramp, then blazing cruise
   const computeArcLength = (simTime: number): number => {
     const u = simTime - startSimTime;
     if (u <= 0) return 0;
@@ -2511,7 +2549,7 @@ export function createSolarHelicalMotionGroup(
     return SUN_GALACTIC_SPEED * (u - RAMP_SIM_SEC * 0.5);
   };
 
-  // Exact world position on the curved Milky Way circular orbit for any arc length s
+  // Exact world position on the curved Milky Way circular orbit around Sagittarius A*
   const computePointAtArc = (arcLen: number, out: THREE.Vector3): THREE.Vector3 => {
     const theta = arcLen / GALACTIC_RADIUS;
     const sinT = Math.sin(theta);
@@ -2524,7 +2562,7 @@ export function createSolarHelicalMotionGroup(
     return out;
   };
 
-  // Instantaneous forward unit tangent along the curved Milky Way orbit at arc length s
+  // Instantaneous forward unit tangent along the curved orbit around Sagittarius A*
   const computeTangentAtArc = (arcLen: number, out: THREE.Vector3): THREE.Vector3 => {
     const theta = arcLen / GALACTIC_RADIUS;
     const cosT = Math.cos(theta);
@@ -2537,7 +2575,7 @@ export function createSolarHelicalMotionGroup(
     return out;
   };
 
-  // Instantaneous inward normal toward Galactic Center at arc length s
+  // Instantaneous inward radial normal pointing straight to Sagittarius A*
   const computeNormalAtArc = (arcLen: number, out: THREE.Vector3): THREE.Vector3 => {
     const theta = arcLen / GALACTIC_RADIUS;
     const cosT = Math.cos(theta);
@@ -2555,24 +2593,28 @@ export function createSolarHelicalMotionGroup(
   const currentGalacticNormal = N0.clone();
   let currentArcLen = 0;
 
-  // Helper: write crossed-ribbon vertices with zero GC churn
+  // Helper: write BOTH wide volumetric ribbon AND crisp centerline spine with zero GC churn
   const _tan = new THREE.Vector3();
   const _sideA = new THREE.Vector3();
   const _sideB = new THREE.Vector3();
   const _refUp = new THREE.Vector3(0, 1, 0);
   const _refAlt = new THREE.Vector3(1, 0, 0);
   const _cTmp = new THREE.Color();
+  const _cSpine = new THREE.Color();
+  const _white = new THREE.Color(0xffffff);
 
   const writeRibbonVertices = (
     pts: THREE.Vector3[],
     positions: Float32Array,
     colors: Float32Array,
+    spinePositions: Float32Array,
+    spineColors: Float32Array,
     baseHalfWidth: number,
     headColor: THREE.Color,
     midColor: THREE.Color,
     tailColor: THREE.Color,
-    taperPower = 0.62,
-    headBoost = 1.35,
+    taperPower = 0.44,
+    headBoost = 1.48,
   ) => {
     const n = pts.length;
     for (let i = 0; i < n; i++) {
@@ -2595,17 +2637,21 @@ export function createSolarHelicalMotionGroup(
       _sideB.crossVectors(_tan, _sideA).normalize();
 
       const u = i / Math.max(1, n - 1);
-      const width = baseHalfWidth * (0.2 + 0.8 * Math.pow(1 - u, taperPower));
+      // Keep tails bold (>= 46% width) so every loop of the spiral stays unmistakably thick!
+      const width = baseHalfWidth * (0.46 + 0.54 * Math.pow(1 - u, taperPower));
 
-      if (u < 0.16) {
-        _cTmp.copy(headColor).lerp(midColor, u / 0.16);
+      if (u < 0.14) {
+        _cTmp.copy(headColor).lerp(midColor, u / 0.14);
       } else {
-        _cTmp.copy(midColor).lerp(tailColor, (u - 0.16) / 0.84);
+        _cTmp.copy(midColor).lerp(tailColor, (u - 0.14) / 0.86);
       }
-      const fade = Math.pow(1 - u, 1.12) * (u < 0.1 ? headBoost : 1.0);
-      const r = _cTmp.r * fade;
-      const g = _cTmp.g * fade;
-      const b = _cTmp.b * fade;
+      // Smooth luminous floor (0.34 -> 1.0) + gentle final 6% tail feather so full multi-loop spirals blaze brightly!
+      const tailFeather = u > 0.92 ? Math.max(0.05, (1 - u) / 0.08) : 1.0;
+      const fade =
+        (0.36 + 0.64 * Math.pow(1 - u, 0.62)) * (u < 0.12 ? headBoost : 1.0) * tailFeather;
+      const r = Math.min(1.6, _cTmp.r * fade);
+      const g = Math.min(1.6, _cTmp.g * fade);
+      const b = Math.min(1.6, _cTmp.b * fade);
 
       const baseIdx = i * 12;
       positions[baseIdx + 0] = p.x - _sideA.x * width;
@@ -2629,72 +2675,261 @@ export function createSolarHelicalMotionGroup(
         colors[baseIdx + v * 3 + 1] = g;
         colors[baseIdx + v * 3 + 2] = b;
       }
+
+      // Crisp incandescent core centerline spine (white-tinted neon -> 100% readable at any distance!)
+      const sIdx = i * 3;
+      spinePositions[sIdx + 0] = p.x;
+      spinePositions[sIdx + 1] = p.y;
+      spinePositions[sIdx + 2] = p.z;
+
+      _cSpine.copy(_cTmp).lerp(_white, u < 0.25 ? 0.55 : 0.34);
+      const spineFade = (0.48 + 0.52 * Math.pow(1 - u, 0.5)) * tailFeather;
+      spineColors[sIdx + 0] = Math.min(1.0, _cSpine.r * spineFade);
+      spineColors[sIdx + 1] = Math.min(1.0, _cSpine.g * spineFade);
+      spineColors[sIdx + 2] = Math.min(1.0, _cSpine.b * spineFade);
     }
   };
 
   // =========================================================================
-  // 1. STATIONARY GALACTIC WORLD LANDMARKS (Fixed in Space -> Unmistakable Sun Motion!)
+  // 1. SAGITTARIUS A* SUPERMASSIVE BLACK HOLE + 4-ARM MILKY WAY SPIRAL GALAXY
   // =========================================================================
-
-  // 1a. Complete 360° Curved Milky Way Galactic Orbit Highway Ring around the Galactic Core
-  const galacticRailPts: THREE.Vector3[] = [];
-  const railSteps = 256;
-  const fullCircumference = Math.PI * 2 * GALACTIC_RADIUS;
-  for (let i = 0; i <= railSteps; i++) {
-    const arc = (i / railSteps) * fullCircumference;
-    galacticRailPts.push(computePointAtArc(arc, new THREE.Vector3()));
-  }
-  const galacticRailCurve = new THREE.CatmullRomCurve3(galacticRailPts, true);
-  const galacticRailMesh = new THREE.Mesh(
-    new THREE.TubeGeometry(galacticRailCurve, 260, 0.52, 6, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
-      transparent: true,
-      opacity: 0.34,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  galacticRailMesh.frustumCulled = false;
-  group.add(galacticRailMesh);
-
-  // 1b. Stationary Galactic Milepost Gate Rings (every 28 units -> Sun visibly punches through ring after ring!)
-  const markerGeo = new THREE.RingGeometry(7.8, 8.6, 40);
-  const markerMat = new THREE.MeshBasicMaterial({
-    color: 0xfde68a,
-    transparent: true,
-    opacity: 0.34,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const _mPos = new THREE.Vector3();
-  const _mTan = new THREE.Vector3();
-  const _zAxis = new THREE.Vector3(0, 0, 1);
-  for (let arc = -140; arc <= 980; arc += 28) {
-    computePointAtArc(arc, _mPos);
-    computeTangentAtArc(arc, _mTan);
-    const ring = new THREE.Mesh(markerGeo, markerMat);
-    ring.position.copy(_mPos);
-    ring.quaternion.setFromUnitVectors(_zAxis, _mTan);
-    ring.frustumCulled = false;
-    group.add(ring);
-  }
-
-  // 1c. Blazing Milky Way Galactic Core + Spiral Disk at the exact center of the Sun's circular orbit!
   const coreCenter = new THREE.Vector3(
     N0.x * GALACTIC_RADIUS,
     N0.y * GALACTIC_RADIUS,
     N0.z * GALACTIC_RADIUS,
   );
+
+  // Align Sagittarius A* & Milky Way disk to the EXACT galactic orbital plane (X=N0, Y=B0, Z=T0)
+  const sgrAGroup = new THREE.Group();
+  sgrAGroup.position.copy(coreCenter);
+  const galBasis = new THREE.Matrix4().makeBasis(N0, B0, T0);
+  sgrAGroup.quaternion.setFromRotationMatrix(galBasis);
+  group.add(sgrAGroup);
+
+  // 1a. Pitch-black Event Horizon shadow sphere (pure gravitational void at the center)
+  const eventHorizonMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(15.5, 48, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      toneMapped: false,
+    }),
+  );
+  eventHorizonMesh.renderOrder = 2;
+  sgrAGroup.add(eventHorizonMesh);
+
+  // 1b. Blazing Relativistic Photon Ring Fresnel shell hugging the Event Horizon
+  const photonRingMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormal = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        float ndotv = clamp(abs(dot(vNormal, vViewDir)), 0.0, 1.0);
+        float rim = pow(1.0 - ndotv, 2.6);
+        float innerSharp = smoothstep(0.55, 0.96, 1.0 - ndotv);
+        float angle = atan(vLocalPos.z, vLocalPos.x);
+        float shimmer = 0.85 + 0.15 * sin(angle * 5.0 - uTime * 3.8);
+        vec3 col = mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.96, 0.82), innerSharp);
+        float alpha = clamp((rim * 1.15 + innerSharp * 0.85) * shimmer, 0.0, 1.0);
+        gl_FragColor = vec4(col * (1.25 + innerSharp * 0.6), alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    toneMapped: false,
+  });
+  const photonRingMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(18.2, 48, 36),
+    photonRingMat,
+  );
+  photonRingMesh.renderOrder = 3;
+  sgrAGroup.add(photonRingMesh);
+
+  // 1c. Swirling Keplerian Relativistic Accretion Disk (custom animated plasma GLSL shader)
+  const buildAccretionRingGeo = (innerR: number, outerR: number, segs: number) => {
+    const geo = new THREE.RingGeometry(innerR, outerR, segs, 1);
+    const pos = geo.attributes.position;
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < pos.count; i++) {
+      const rx = pos.getX(i);
+      const ry = pos.getY(i);
+      const dist = Math.sqrt(rx * rx + ry * ry);
+      const rNorm = (dist - innerR) / Math.max(0.001, outerR - innerR);
+      const ang = (Math.atan2(ry, rx) + Math.PI) / (Math.PI * 2);
+      uv.setXY(i, rNorm, ang);
+    }
+    return geo;
+  };
+
+  const accretionDiskMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        float r = clamp(vUv.x, 0.0, 1.0);
+        float a = vUv.y * 6.2831853;
+        // Differential Keplerian swirl (faster closer to the Event Horizon!)
+        float swirl = a + 10.5 * pow(1.0 - r, 1.35) - uTime * (2.6 + 2.8 * (1.0 - r));
+        float bands = 0.55 + 0.45 * sin(swirl * 3.0 + sin(r * 22.0 - uTime * 2.4) * 1.4);
+        float fine = 0.65 + 0.35 * sin(swirl * 8.0 - r * 30.0 + uTime * 3.2);
+        float hotRing = exp(-pow((r - 0.08) / 0.11, 2.0));
+        float body = smoothstep(0.0, 0.06, r) * pow(1.0 - r, 1.45);
+        // Subtle Doppler relativistic beaming (one side slightly hotter)
+        float doppler = 0.82 + 0.28 * cos(a - 0.8);
+
+        vec3 innerCol = vec3(1.0, 0.97, 0.84);
+        vec3 midCol = vec3(1.0, 0.54, 0.12);
+        vec3 outerCol = vec3(0.68, 0.18, 0.58);
+        vec3 col = mix(innerCol, midCol, smoothstep(0.05, 0.42, r));
+        col = mix(col, outerCol, smoothstep(0.45, 0.95, r));
+
+        float intensity = (hotRing * 1.45 + body * (0.48 + 0.72 * bands * fine)) * doppler;
+        float alpha = clamp(intensity * 0.95, 0.0, 0.96);
+        gl_FragColor = vec4(col * (1.05 + hotRing * 0.75), alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+
+  const mainAccretionGeo = buildAccretionRingGeo(17.2, 68, 128);
+  mainAccretionGeo.rotateX(Math.PI / 2); // Lie flat in Sagittarius A*'s galactic orbital plane
+  const mainAccretionMesh = new THREE.Mesh(mainAccretionGeo, accretionDiskMat);
+  mainAccretionMesh.renderOrder = 3;
+  sgrAGroup.add(mainAccretionMesh);
+
+  // 1d. Gargantua-style Gravitational Lensing Upper/Lower Halo Arches (bent light over the black hole!)
+  const lensingArchMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        float r = clamp(vUv.x, 0.0, 1.0);
+        float a = vUv.y * 6.2831853;
+        float shimmer = 0.72 + 0.28 * sin(a * 4.0 - uTime * 2.8 + r * 10.0);
+        float glow = smoothstep(0.0, 0.08, r) * pow(1.0 - r, 1.9);
+        vec3 col = mix(vec3(1.0, 0.92, 0.68), vec3(0.96, 0.42, 0.14), smoothstep(0.08, 0.72, r));
+        float alpha = clamp(glow * shimmer * 0.72, 0.0, 0.75);
+        gl_FragColor = vec4(col * 1.15, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const lensingArchGeo1 = buildAccretionRingGeo(17.0, 44, 96);
+  const lensingArch1 = new THREE.Mesh(lensingArchGeo1, lensingArchMat);
+  lensingArch1.renderOrder = 3;
+  sgrAGroup.add(lensingArch1);
+
+  const lensingArchGeo2 = buildAccretionRingGeo(17.0, 42, 96);
+  lensingArchGeo2.rotateY(Math.PI / 2);
+  const lensingArch2 = new THREE.Mesh(lensingArchGeo2, lensingArchMat);
+  lensingArch2.renderOrder = 3;
+  sgrAGroup.add(lensingArch2);
+
+  // 1e. Twin Relativistic Polar Jets shooting along ±Galactic North Axis (B0)
+  const polarJetMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        // vUv.y goes 0 (base near black hole) to 1 (tip out in deep space)
+        float h = clamp(vUv.y, 0.0, 1.0);
+        float pulse = 0.65 + 0.35 * sin(h * 18.0 - uTime * 6.5);
+        float fade = smoothstep(0.0, 0.12, h) * pow(1.0 - h, 1.55);
+        vec3 col = mix(vec3(0.98, 0.88, 0.62), vec3(0.45, 0.72, 1.0), smoothstep(0.0, 0.45, h));
+        col = mix(col, vec3(0.62, 0.36, 0.98), smoothstep(0.45, 1.0, h));
+        gl_FragColor = vec4(col, fade * pulse * 0.46);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const jetHeight = 148;
+  const northJetGeo = new THREE.CylinderGeometry(16, 2.6, jetHeight, 24, 1, true);
+  northJetGeo.translate(0, 18 + jetHeight * 0.5, 0);
+  const northJet = new THREE.Mesh(northJetGeo, polarJetMat);
+  northJet.renderOrder = 3;
+  sgrAGroup.add(northJet);
+
+  const southJetGeo = new THREE.CylinderGeometry(2.6, 16, jetHeight, 24, 1, true);
+  southJetGeo.translate(0, -(18 + jetHeight * 0.5), 0);
+  // Flip UV.y so south jet pulses outward from the black hole too
+  const southUv = southJetGeo.attributes.uv;
+  for (let i = 0; i < southUv.count; i++) {
+    southUv.setY(i, 1 - southUv.getY(i));
+  }
+  const southJet = new THREE.Mesh(southJetGeo, polarJetMat);
+  southJet.renderOrder = 3;
+  sgrAGroup.add(southJet);
+
+  // Soft radiant black-hole gravitational halo sprite
   const coreCanvas = document.createElement('canvas');
   coreCanvas.width = 256;
   coreCanvas.height = 256;
   const cctx = coreCanvas.getContext('2d')!;
-  const grad = cctx.createRadialGradient(128, 128, 4, 128, 128, 128);
-  grad.addColorStop(0, 'rgba(255, 252, 232, 1.0)');
-  grad.addColorStop(0.2, 'rgba(251, 191, 36, 0.72)');
-  grad.addColorStop(0.5, 'rgba(129, 140, 248, 0.3)');
+  const grad = cctx.createRadialGradient(128, 128, 16, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(255, 245, 210, 0.0)');
+  grad.addColorStop(0.18, 'rgba(255, 198, 92, 0.58)');
+  grad.addColorStop(0.44, 'rgba(234, 88, 12, 0.28)');
+  grad.addColorStop(0.72, 'rgba(99, 102, 241, 0.14)');
   grad.addColorStop(1, 'rgba(4, 7, 14, 0)');
   cctx.fillStyle = grad;
   cctx.fillRect(0, 0, 256, 256);
@@ -2704,52 +2939,171 @@ export function createSolarHelicalMotionGroup(
     new THREE.SpriteMaterial({
       map: coreTex,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     }),
   );
-  coreSprite.position.copy(coreCenter);
-  coreSprite.scale.set(290, 190, 1);
-  group.add(coreSprite);
+  coreSprite.scale.set(175, 175, 1);
+  sgrAGroup.add(coreSprite);
 
-  // Subtle concentric Galactic Disk reference rings around the Milky Way Core
-  for (const rOffset of [-180, -90, 90, 180]) {
-    const rArc = GALACTIC_RADIUS + rOffset;
-    const pts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 160; i++) {
-      const th = (i / 160) * Math.PI * 2;
-      pts.push(
-        new THREE.Vector3(
-          coreCenter.x + T0.x * rArc * Math.sin(th) - N0.x * rArc * Math.cos(th),
-          coreCenter.y + T0.y * rArc * Math.sin(th) - N0.y * rArc * Math.cos(th),
-          coreCenter.z + T0.z * rArc * Math.sin(th) - N0.z * rArc * Math.cos(th),
-        ),
-      );
-    }
-    const gArc = new THREE.BufferGeometry().setFromPoints(pts);
-    const arcLine = new THREE.Line(
-      gArc,
-      new THREE.LineBasicMaterial({
-        color: rOffset < 0 ? 0xfbbf24 : 0x38bdf8,
-        transparent: true,
-        opacity: rOffset === -90 || rOffset === 90 ? 0.18 : 0.11,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    arcLine.frustumCulled = false;
-    group.add(arcLine);
-  }
-
-  // 1d. 3,000 Stationary Local 3D Interstellar Stars + 480 Cosmic Speed-Streaks + 56 Nebula Wisps!
+  // 1f. Swirling 4-Arm Milky Way Spiral Galaxy Disk (6,000 stars + 44 nebula knots rotating around Sagittarius A*!)
   let seed = 4291337;
   const nextRand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
   };
 
-  const LOCAL_STAR_COUNT = 3000;
+  const milkyWaySpiralGroup = new THREE.Group();
+  sgrAGroup.add(milkyWaySpiralGroup);
+
+  const GALAXY_STARS = 6000;
+  const galStarPos = new Float32Array(GALAXY_STARS * 3);
+  const galStarCol = new Float32Array(GALAXY_STARS * 3);
+  const galArmWarm = new THREE.Color('#fde68a');
+  const galArmAmber = new THREE.Color('#fb923c');
+  const galArmBlue = new THREE.Color('#7dd3fc');
+  const galArmViolet = new THREE.Color('#a78bfa');
+  const galArmPink = new THREE.Color('#f472b6');
+
+  for (let i = 0; i < GALAXY_STARS; i++) {
+    const arm = i % 4;
+    const tR = Math.pow(nextRand(), 0.88);
+    const radius = 56 + tR * 355;
+    const baseAngle = (arm / 4) * Math.PI * 2 + radius * 0.0155;
+    const spread = (nextRand() - 0.5) * (0.48 + tR * 0.58);
+    const theta = baseAngle + spread;
+    const thickness = (nextRand() - 0.5) * (24 * (1 - tR * 0.62) + 8);
+
+    galStarPos[i * 3 + 0] = Math.cos(theta) * radius;
+    galStarPos[i * 3 + 1] = thickness;
+    galStarPos[i * 3 + 2] = Math.sin(theta) * radius;
+
+    if (tR < 0.25) {
+      _cTmp.copy(galArmWarm).lerp(galArmAmber, nextRand() * 0.55);
+    } else if (i % 13 === 0) {
+      _cTmp.copy(galArmPink);
+    } else {
+      _cTmp.copy(galArmBlue).lerp(galArmViolet, tR * 0.65);
+    }
+    const bright = (0.42 + nextRand() * 0.58) * (1.0 - tR * 0.25);
+    galStarCol[i * 3 + 0] = _cTmp.r * bright;
+    galStarCol[i * 3 + 1] = _cTmp.g * bright;
+    galStarCol[i * 3 + 2] = _cTmp.b * bright;
+  }
+
+  const galStarGeo = new THREE.BufferGeometry();
+  galStarGeo.setAttribute('position', new THREE.BufferAttribute(galStarPos, 3));
+  galStarGeo.setAttribute('color', new THREE.BufferAttribute(galStarCol, 3));
+  const galStarPoints = new THREE.Points(
+    galStarGeo,
+    new THREE.PointsMaterial({
+      size: 3.1,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.88,
+      sizeAttenuation: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  galStarPoints.frustumCulled = false;
+  milkyWaySpiralGroup.add(galStarPoints);
+
+  // Soft translucent spiral-arm nebula clouds around Sagittarius A*
+  const wispCanvas = document.createElement('canvas');
+  wispCanvas.width = 128;
+  wispCanvas.height = 128;
+  const wctx = wispCanvas.getContext('2d')!;
+  const wGrad = wctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  wGrad.addColorStop(0, 'rgba(224, 242, 254, 0.34)');
+  wGrad.addColorStop(0.45, 'rgba(99, 102, 241, 0.16)');
+  wGrad.addColorStop(1, 'rgba(4, 7, 14, 0)');
+  wctx.fillStyle = wGrad;
+  wctx.fillRect(0, 0, 128, 128);
+  const wispTex = new THREE.CanvasTexture(wispCanvas);
+  wispTex.colorSpace = THREE.SRGBColorSpace;
+
+  for (let i = 0; i < 44; i++) {
+    const arm = i % 4;
+    const tR = 0.12 + (i / 44) * 0.82;
+    const rad = 64 + tR * 295;
+    const theta = (arm / 4) * Math.PI * 2 + rad * 0.0155 + (nextRand() - 0.5) * 0.24;
+    const sp = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: wispTex,
+        color: tR < 0.3 ? 0xfbbf24 : i % 3 === 0 ? 0x38bdf8 : 0x818cf8,
+        transparent: true,
+        opacity: 0.2 + nextRand() * 0.14,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    sp.position.set(
+      Math.cos(theta) * rad,
+      (nextRand() - 0.5) * 18,
+      Math.sin(theta) * rad,
+    );
+    const sc = 52 + nextRand() * 72;
+    sp.scale.set(sc, sc * 0.72, 1);
+    milkyWaySpiralGroup.add(sp);
+  }
+
+  // =========================================================================
+  // 2. STATIONARY GALACTIC ORBITAL HIGHWAY & 360° MILEPOST GATE RINGS AROUND SAGITTARIUS A*
+  // =========================================================================
+  const galacticRailPts: THREE.Vector3[] = [];
+  const railSteps = 256;
+  const fullCircumference = Math.PI * 2 * GALACTIC_RADIUS;
+  for (let i = 0; i <= railSteps; i++) {
+    const arc = (i / railSteps) * fullCircumference;
+    galacticRailPts.push(computePointAtArc(arc, new THREE.Vector3()));
+  }
+  const galacticRailCurve = new THREE.CatmullRomCurve3(galacticRailPts, true);
+  const galacticRailMesh = new THREE.Mesh(
+    new THREE.TubeGeometry(galacticRailCurve, 260, 0.72, 6, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  galacticRailMesh.frustumCulled = false;
+  group.add(galacticRailMesh);
+
+  // 36 Stationary Galactic Milepost Gate Rings spaced every 10° all 360° around Sagittarius A*
+  const markerGeo = new THREE.RingGeometry(8.2, 9.2, 40);
+  const markerMat = new THREE.MeshBasicMaterial({
+    color: 0xfde68a,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const _mPos = new THREE.Vector3();
+  const _mTan = new THREE.Vector3();
+  const _zAxis = new THREE.Vector3(0, 0, 1);
+  for (let k = 0; k < 36; k++) {
+    const arc = (k / 36) * fullCircumference;
+    computePointAtArc(arc, _mPos);
+    computeTangentAtArc(arc, _mTan);
+    const ring = new THREE.Mesh(markerGeo, markerMat);
+    ring.position.copy(_mPos);
+    ring.quaternion.setFromUnitVectors(_zAxis, _mTan);
+    ring.frustumCulled = false;
+    group.add(ring);
+  }
+
+  // 2,400 Stationary Local 3D Interstellar Stars + 540 Cosmic Speed-Streaks all 360° around the orbit!
+  const LOCAL_STAR_COUNT = 2400;
   const localStarPos = new Float32Array(LOCAL_STAR_COUNT * 3);
   const localStarCol = new Float32Array(LOCAL_STAR_COUNT * 3);
   const starPalette = [
@@ -2765,14 +3119,14 @@ export function createSolarHelicalMotionGroup(
   const _sBinorm = new THREE.Vector3();
 
   for (let i = 0; i < LOCAL_STAR_COUNT; i++) {
-    const arc = -220 + nextRand() * 1240;
+    const arc = nextRand() * fullCircumference;
     computePointAtArc(arc, _sCenter);
     computeTangentAtArc(arc, _sTan);
     computeNormalAtArc(arc, _sNorm);
     _sBinorm.crossVectors(_sTan, _sNorm).normalize();
 
     const angle = nextRand() * Math.PI * 2;
-    const rad = 14 + Math.pow(nextRand(), 0.78) * 280;
+    const rad = 16 + Math.pow(nextRand(), 0.78) * 185;
     localStarPos[i * 3 + 0] = _sCenter.x + (_sNorm.x * Math.cos(angle) + _sBinorm.x * Math.sin(angle)) * rad;
     localStarPos[i * 3 + 1] = _sCenter.y + (_sNorm.y * Math.cos(angle) + _sBinorm.y * Math.sin(angle)) * rad;
     localStarPos[i * 3 + 2] = _sCenter.z + (_sNorm.z * Math.cos(angle) + _sBinorm.z * Math.sin(angle)) * rad;
@@ -2790,32 +3144,33 @@ export function createSolarHelicalMotionGroup(
   const localStars = new THREE.Points(
     localStarGeo,
     new THREE.PointsMaterial({
-      size: 2.8,
+      size: 2.6,
       vertexColors: true,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.9,
       sizeAttenuation: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     }),
   );
   localStars.frustumCulled = false;
   group.add(localStars);
 
-  // 480 stationary 3D interstellar speed-streaks aligned tangent to the galactic highway for crisp velocity feel
-  const STREAK_COUNT = 480;
+  // 540 stationary 3D speed-streaks all 360° around the orbital corridor for blazing velocity feel
+  const STREAK_COUNT = 540;
   const streakPos = new Float32Array(STREAK_COUNT * 6);
   const streakCol = new Float32Array(STREAK_COUNT * 6);
   for (let i = 0; i < STREAK_COUNT; i++) {
-    const arc = -140 + nextRand() * 1120;
+    const arc = nextRand() * fullCircumference;
     computePointAtArc(arc, _sCenter);
     computeTangentAtArc(arc, _sTan);
     computeNormalAtArc(arc, _sNorm);
     _sBinorm.crossVectors(_sTan, _sNorm).normalize();
 
     const angle = nextRand() * Math.PI * 2;
-    const rad = 14 + Math.pow(nextRand(), 0.72) * 145;
-    const len = 5.5 + nextRand() * 9.5;
+    const rad = 16 + Math.pow(nextRand(), 0.72) * 125;
+    const len = 7.5 + nextRand() * 12.0;
     const bx = _sCenter.x + (_sNorm.x * Math.cos(angle) + _sBinorm.x * Math.sin(angle)) * rad;
     const by = _sCenter.y + (_sNorm.y * Math.cos(angle) + _sBinorm.y * Math.sin(angle)) * rad;
     const bz = _sCenter.z + (_sNorm.z * Math.cos(angle) + _sBinorm.z * Math.sin(angle)) * rad;
@@ -2828,12 +3183,12 @@ export function createSolarHelicalMotionGroup(
     streakPos[i * 6 + 5] = bz - _sTan.z * len;
 
     const c = i % 3 === 0 ? starPalette[2] : starPalette[1];
-    streakCol[i * 6 + 0] = c.r * 0.72;
-    streakCol[i * 6 + 1] = c.g * 0.72;
-    streakCol[i * 6 + 2] = c.b * 0.72;
-    streakCol[i * 6 + 3] = c.r * 0.08;
-    streakCol[i * 6 + 4] = c.g * 0.08;
-    streakCol[i * 6 + 5] = c.b * 0.08;
+    streakCol[i * 6 + 0] = c.r * 0.82;
+    streakCol[i * 6 + 1] = c.g * 0.82;
+    streakCol[i * 6 + 2] = c.b * 0.82;
+    streakCol[i * 6 + 3] = c.r * 0.1;
+    streakCol[i * 6 + 4] = c.g * 0.1;
+    streakCol[i * 6 + 5] = c.b * 0.1;
   }
   const streakGeo = new THREE.BufferGeometry();
   streakGeo.setAttribute('position', new THREE.BufferAttribute(streakPos, 3));
@@ -2843,58 +3198,17 @@ export function createSolarHelicalMotionGroup(
     new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.56,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     }),
   );
   speedStreaks.frustumCulled = false;
   group.add(speedStreaks);
 
-  // Soft stationary interstellar nebula dust wisps floating past along the curved flight corridor
-  const wispCanvas = document.createElement('canvas');
-  wispCanvas.width = 128;
-  wispCanvas.height = 128;
-  const wctx = wispCanvas.getContext('2d')!;
-  const wGrad = wctx.createRadialGradient(64, 64, 4, 64, 64, 64);
-  wGrad.addColorStop(0, 'rgba(186, 230, 253, 0.34)');
-  wGrad.addColorStop(0.45, 'rgba(99, 102, 241, 0.16)');
-  wGrad.addColorStop(1, 'rgba(4, 7, 14, 0)');
-  wctx.fillStyle = wGrad;
-  wctx.fillRect(0, 0, 128, 128);
-  const wispTex = new THREE.CanvasTexture(wispCanvas);
-  wispTex.colorSpace = THREE.SRGBColorSpace;
-
-  for (let i = 0; i < 56; i++) {
-    const arc = -160 + nextRand() * 1140;
-    computePointAtArc(arc, _sCenter);
-    computeTangentAtArc(arc, _sTan);
-    computeNormalAtArc(arc, _sNorm);
-    _sBinorm.crossVectors(_sTan, _sNorm).normalize();
-    const angle = nextRand() * Math.PI * 2;
-    const rad = 58 + nextRand() * 195;
-    const sp = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: wispTex,
-        color: i % 3 === 0 ? 0xfbbf24 : i % 3 === 1 ? 0x38bdf8 : 0x818cf8,
-        transparent: true,
-        opacity: 0.28 + nextRand() * 0.18,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    sp.position.set(
-      _sCenter.x + (_sNorm.x * Math.cos(angle) + _sBinorm.x * Math.sin(angle)) * rad,
-      _sCenter.y + (_sNorm.y * Math.cos(angle) + _sBinorm.y * Math.sin(angle)) * rad,
-      _sCenter.z + (_sNorm.z * Math.cos(angle) + _sBinorm.z * Math.sin(angle)) * rad,
-    );
-    const sc = 44 + nextRand() * 68;
-    sp.scale.set(sc, sc * 0.72, 1);
-    group.add(sp);
-  }
-
   // =========================================================================
-  // 2. SUN-ATTACHED MOVING VFX (Travels with the Sun in World Space!)
+  // 3. SUN-ATTACHED MOVING VFX (Travels FAST with the Sun around Sagittarius A*!)
   // =========================================================================
   const sunRig = new THREE.Group();
   group.add(sunRig);
@@ -2902,10 +3216,10 @@ export function createSolarHelicalMotionGroup(
   const corona = createSolarCoronaFlares(sunRadius);
   sunRig.add(corona.group);
 
-  // Sculpted Heliosphere Bow Shock aligned to the Sun's instantaneous galactic velocity tangent
+  // Sculpted Heliosphere Bow Shock aligned to the Sun's instantaneous velocity tangent
   const bowShockGroup = new THREE.Group();
   const bowShellGeo = new THREE.SphereGeometry(
-    sunRadius * 3.35,
+    sunRadius * 3.55,
     36,
     22,
     0,
@@ -2913,7 +3227,7 @@ export function createSolarHelicalMotionGroup(
     0,
     Math.PI * 0.58,
   );
-  bowShellGeo.scale(1.0, 1.42, 1.0);
+  bowShellGeo.scale(1.0, 1.48, 1.0);
   const bowShellMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -2939,20 +3253,21 @@ export function createSolarHelicalMotionGroup(
       varying vec3 vLocalPos;
       void main() {
         float rim = 1.0 - abs(dot(vNormal, vViewDir));
-        float wave = 0.72 + 0.28 * sin(vLocalPos.y * 0.45 - uTime * 4.2);
+        float wave = 0.72 + 0.28 * sin(vLocalPos.y * 0.45 - uTime * 5.4);
         float nose = smoothstep(-0.2, 1.0, normalize(vLocalPos).y);
-        float alpha = (pow(rim, 1.65) * 0.72 + nose * 0.22) * wave * uOpacity;
-        vec3 col = mix(vec3(0.22, 0.78, 0.99), vec3(1.0, 0.88, 0.36), nose);
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.76));
+        float alpha = (pow(rim, 1.55) * 0.82 + nose * 0.28) * wave * uOpacity;
+        vec3 col = mix(vec3(0.24, 0.82, 1.0), vec3(1.0, 0.92, 0.42), nose);
+        gl_FragColor = vec4(col * 1.15, clamp(alpha, 0.0, 0.88));
       }
     `,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   const bowShell = new THREE.Mesh(bowShellGeo, bowShellMat);
-  bowShell.position.y = sunRadius * 0.22;
+  bowShell.position.y = sunRadius * 0.24;
   bowShockGroup.add(bowShell);
 
   // 8 shimmering heliospheric slipstream arcs sweeping back around the inner planets
@@ -2962,8 +3277,8 @@ export function createSolarHelicalMotionGroup(
     const pts: THREE.Vector3[] = [];
     for (let s = 0; s <= 18; s++) {
       const f = s / 18;
-      const rad = sunRadius * (0.45 + Math.sin(f * Math.PI * 0.72) * 3.45 + f * 1.7);
-      const y = sunRadius * (4.1 - f * 9.0);
+      const rad = sunRadius * (0.45 + Math.sin(f * Math.PI * 0.72) * 3.55 + f * 1.75);
+      const y = sunRadius * (4.2 - f * 9.2);
       pts.push(new THREE.Vector3(Math.cos(angle) * rad, y, Math.sin(angle) * rad));
     }
     const curve = new THREE.CatmullRomCurve3(pts);
@@ -2973,40 +3288,44 @@ export function createSolarHelicalMotionGroup(
       opacity: 0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     });
     slipstreamMats.push(mat);
-    bowShockGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.115, 6, false), mat));
+    bowShockGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.16, 6, false), mat));
   }
   sunRig.add(bowShockGroup);
 
-  // Subtle 60° tilted ecliptic reference plane ring traveling with the Sun
-  const eclipticGuideGeo = new THREE.RingGeometry(22.4, 23.35, 96);
+  // Subtle 60° tilted ecliptic reference ring traveling with the Sun
+  const eclipticGuideGeo = new THREE.RingGeometry(22.3, 23.4, 96);
   eclipticGuideGeo.rotateX(Math.PI / 2);
   const eclipticGuideMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.26,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   sunRig.add(new THREE.Mesh(eclipticGuideGeo, eclipticGuideMat));
 
   // =========================================================================
-  // 3. WORLD-SPACE SUN WAKE, FUTURE GALACTIC PATH & PHOTON PULSES
+  // 4. WORLD-SPACE BLAZING SUN WAKE, FUTURE PATH & PHOTON PULSES
   // =========================================================================
-  const SUN_WAKE_SEGS = 220;
+  const SUN_WAKE_SEGS = 240;
   const sunWake = createCrossedRibbonMesh(SUN_WAKE_SEGS);
   group.add(sunWake.mesh);
+  group.add(sunWake.spine);
   const sunWakePts = Array.from({ length: SUN_WAKE_SEGS + 1 }, () => new THREE.Vector3());
 
-  const SUN_FUTURE_SEGS = 80;
+  const SUN_FUTURE_SEGS = 90;
   const sunFuture = createCrossedRibbonMesh(SUN_FUTURE_SEGS);
   group.add(sunFuture.mesh);
+  group.add(sunFuture.spine);
   const sunFuturePts = Array.from({ length: SUN_FUTURE_SEGS + 1 }, () => new THREE.Vector3());
 
   const futurePulses: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number }[] = [];
-  const pulseGeo = new THREE.ConeGeometry(0.92, 3.2, 8);
+  const pulseGeo = new THREE.ConeGeometry(1.3, 4.4, 8);
   for (let i = 0; i < 18; i++) {
     const mat = new THREE.MeshBasicMaterial({
       color: i % 2 === 0 ? 0xfef08a : 0x7dd3fc,
@@ -3014,6 +3333,7 @@ export function createSolarHelicalMotionGroup(
       opacity: 0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     });
     const mesh = new THREE.Mesh(pulseGeo, mat);
     mesh.frustumCulled = false;
@@ -3022,7 +3342,8 @@ export function createSolarHelicalMotionGroup(
   }
 
   // =========================================================================
-  // 4. WORLD-SPACE LOCKED VOLUMETRIC 3D HELICAL CORKSCREW RIBBONS (11 BODIES)
+  // 5. ULTRA-VISIBLE DUAL-LAYER 3D HELICAL CORKSCREW TRAILS (11 BODIES)
+  //    Wide toneMapped:false volumetric ribbons + razor-sharp neon centerline spines!
   // =========================================================================
   const RIBBON_CONFIGS: {
     id: string;
@@ -3033,17 +3354,17 @@ export function createSolarHelicalMotionGroup(
     tailHex: string;
     segments: number;
   }[] = [
-    { id: 'mercury', trailSimSpan: 85, halfWidth: 0.56, headHex: '#ffffff', midHex: '#e2e8f0', tailHex: '#475569', segments: 190 },
-    { id: 'venus', trailSimSpan: 115, halfWidth: 0.74, headHex: '#fef9c3', midHex: '#facc15', tailHex: '#b45309', segments: 200 },
-    { id: 'earth', trailSimSpan: 150, halfWidth: 0.92, headHex: '#f0f9ff', midHex: '#38bdf8', tailHex: '#1d4ed8', segments: 220 },
-    { id: 'moon', trailSimSpan: 58, halfWidth: 0.34, headHex: '#ffffff', midHex: '#e2e8f0', tailHex: '#64748b', segments: 200 },
-    { id: 'mars', trailSimSpan: 175, halfWidth: 0.78, headHex: '#ffedd5', midHex: '#fb923c', tailHex: '#9a3412', segments: 200 },
-    { id: 'jupiter', trailSimSpan: 245, halfWidth: 1.32, headHex: '#fef3c7', midHex: '#f59e0b', tailHex: '#92400e', segments: 220 },
-    { id: 'saturn', trailSimSpan: 285, halfWidth: 1.2, headHex: '#fefce8', midHex: '#fde047', tailHex: '#a16207', segments: 220 },
-    { id: 'titan', trailSimSpan: 68, halfWidth: 0.35, headHex: '#fef9c3', midHex: '#fbbf24', tailHex: '#78350f', segments: 160 },
-    { id: 'uranus', trailSimSpan: 320, halfWidth: 1.02, headHex: '#cffafe', midHex: '#22d3ee', tailHex: '#0e7490', segments: 200 },
-    { id: 'neptune', trailSimSpan: 345, halfWidth: 1.02, headHex: '#dbeafe', midHex: '#60a5fa', tailHex: '#1e3a8a', segments: 200 },
-    { id: 'pluto', trailSimSpan: 355, halfWidth: 0.62, headHex: '#f3e8ff', midHex: '#c084fc', tailHex: '#581c87', segments: 180 },
+    { id: 'mercury', trailSimSpan: 120, halfWidth: 1.05, headHex: '#ffffff', midHex: '#f1f5f9', tailHex: '#94a3b8', segments: 240 },
+    { id: 'venus', trailSimSpan: 155, halfWidth: 1.38, headHex: '#fefce8', midHex: '#fde047', tailHex: '#f59e0b', segments: 260 },
+    { id: 'earth', trailSimSpan: 195, halfWidth: 1.72, headHex: '#ffffff', midHex: '#38bdf8', tailHex: '#2563eb', segments: 280 },
+    { id: 'moon', trailSimSpan: 65, halfWidth: 0.62, headHex: '#ffffff', midHex: '#e2e8f0', tailHex: '#94a3b8', segments: 220 },
+    { id: 'mars', trailSimSpan: 215, halfWidth: 1.48, headHex: '#ffedd5', midHex: '#fb923c', tailHex: '#ea580c', segments: 260 },
+    { id: 'jupiter', trailSimSpan: 260, halfWidth: 2.35, headHex: '#fef9c3', midHex: '#fbbf24', tailHex: '#d97706', segments: 260 },
+    { id: 'saturn', trailSimSpan: 285, halfWidth: 2.15, headHex: '#fefce8', midHex: '#facc15', tailHex: '#ca8a04', segments: 260 },
+    { id: 'titan', trailSimSpan: 75, halfWidth: 0.65, headHex: '#fef9c3', midHex: '#fbbf24', tailHex: '#d97706', segments: 180 },
+    { id: 'uranus', trailSimSpan: 300, halfWidth: 1.85, headHex: '#ecfeff', midHex: '#22d3ee', tailHex: '#06b6d4', segments: 220 },
+    { id: 'neptune', trailSimSpan: 310, halfWidth: 1.85, headHex: '#eff6ff', midHex: '#60a5fa', tailHex: '#2563eb', segments: 220 },
+    { id: 'pluto', trailSimSpan: 315, halfWidth: 1.25, headHex: '#faf5ff', midHex: '#d8b4fe', tailHex: '#9333ea', segments: 200 },
   ];
 
   const ribbons: HelicalRibbonRuntime[] = [];
@@ -3054,14 +3375,19 @@ export function createSolarHelicalMotionGroup(
     if (!body) continue;
     const parentBody =
       body.parentId && body.parentId !== primaryStarId ? bodyMap.get(body.parentId) : undefined;
-    const { mesh, positions, colors } = createCrossedRibbonMesh(cfg.segments);
+    const { mesh, positions, colors, spine, spinePositions, spineColors } =
+      createCrossedRibbonMesh(cfg.segments);
     group.add(mesh);
+    group.add(spine);
     ribbons.push({
       body,
       parentBody,
       mesh,
       positions,
       colors,
+      spine,
+      spinePositions,
+      spineColors,
       segments: cfg.segments,
       trailSimSpan: cfg.trailSimSpan,
       baseHalfWidth: cfg.halfWidth,
@@ -3075,9 +3401,9 @@ export function createSolarHelicalMotionGroup(
   }
 
   const sunWakeHead = new THREE.Color('#ffffff');
-  const sunWakeMid = new THREE.Color('#fbbf24');
-  const sunWakeTail = new THREE.Color('#9a3412');
-  const sunFutureHead = new THREE.Color('#fef08a');
+  const sunWakeMid = new THREE.Color('#fde047');
+  const sunWakeTail = new THREE.Color('#ea580c');
+  const sunFutureHead = new THREE.Color('#fef9c3');
   const sunFutureMid = new THREE.Color('#fbbf24');
   const sunFutureTail = new THREE.Color('#38bdf8');
 
@@ -3093,14 +3419,21 @@ export function createSolarHelicalMotionGroup(
     elapsed += dt;
     corona.update(dt);
 
-    const rawBloom = Math.min(1, elapsed / 1.8);
+    // Animate Sagittarius A* accretion disk, photon ring, gravitational lensing & spiral galaxy!
+    photonRingMat.uniforms.uTime.value = elapsed;
+    accretionDiskMat.uniforms.uTime.value = elapsed;
+    lensingArchMat.uniforms.uTime.value = elapsed;
+    polarJetMat.uniforms.uTime.value = elapsed;
+    milkyWaySpiralGroup.rotation.y = elapsed * 0.085;
+
+    const rawBloom = Math.min(1, elapsed / 1.35);
     currentBloom = rawBloom * rawBloom * (3 - 2 * rawBloom);
 
     const simTime = getSimTime();
     const simSpeed = Math.max(0.5, getSimSpeed());
     currentArcLen = computeArcLength(simTime);
 
-    // Advance the Sun's TRUE world position & instantaneous galactic orientation
+    // Advance the Sun's TRUE world position & instantaneous galactic orientation around Sagittarius A*
     computePointAtArc(currentArcLen, currentSunPos);
     computeTangentAtArc(currentArcLen, currentSunTangent);
     computeNormalAtArc(currentArcLen, currentGalacticNormal);
@@ -3109,14 +3442,14 @@ export function createSolarHelicalMotionGroup(
     bowShockGroup.quaternion.setFromUnitVectors(_upAxis, currentSunTangent);
 
     bowShellMat.uniforms.uTime.value = elapsed;
-    bowShellMat.uniforms.uOpacity.value = currentBloom * 0.96;
+    bowShellMat.uniforms.uOpacity.value = currentBloom * 0.98;
     for (let i = 0; i < slipstreamMats.length; i++) {
       slipstreamMats[i].opacity =
-        currentBloom * (0.34 + 0.18 * Math.sin(elapsed * 3.2 + i * 0.8));
+        currentBloom * (0.42 + 0.22 * Math.sin(elapsed * 3.8 + i * 0.8));
     }
 
-    // 1. Update Sun's blazing golden comet-like wake ribbon in TRUE world space behind the moving Sun
-    const wakeArcSpan = Math.min(currentArcLen + 16 * currentBloom, 520);
+    // 1. Update Sun's blazing wide golden trajectory wake wrapping around Sagittarius A*!
+    const wakeArcSpan = Math.min(currentArcLen + 18 * currentBloom, 940);
     for (let i = 0; i <= SUN_WAKE_SEGS; i++) {
       const f = i / SUN_WAKE_SEGS;
       computePointAtArc(currentArcLen - f * wakeArcSpan, sunWakePts[i]);
@@ -3125,18 +3458,22 @@ export function createSolarHelicalMotionGroup(
       sunWakePts,
       sunWake.positions,
       sunWake.colors,
-      2.05 * currentBloom,
+      sunWake.spinePositions,
+      sunWake.spineColors,
+      3.35 * currentBloom,
       sunWakeHead,
       sunWakeMid,
       sunWakeTail,
-      0.56,
-      1.45,
+      0.42,
+      1.55,
     );
     (sunWake.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (sunWake.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    (sunWake.spine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (sunWake.spine.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
 
-    // 2. Update Sun's glowing curved future galactic highway ribbon ahead of the moving Sun
-    const futureArcSpan = 210 * currentBloom;
+    // 2. Update Sun's glowing curved future orbital highway ahead of the moving Sun
+    const futureArcSpan = 220 * currentBloom;
     for (let i = 0; i <= SUN_FUTURE_SEGS; i++) {
       const f = i / SUN_FUTURE_SEGS;
       computePointAtArc(currentArcLen + f * futureArcSpan, sunFuturePts[i]);
@@ -3145,34 +3482,38 @@ export function createSolarHelicalMotionGroup(
       sunFuturePts,
       sunFuture.positions,
       sunFuture.colors,
-      0.72 * currentBloom,
+      sunFuture.spinePositions,
+      sunFuture.spineColors,
+      1.15 * currentBloom,
       sunFutureHead,
       sunFutureMid,
       sunFutureTail,
-      0.5,
-      1.0,
+      0.48,
+      1.15,
     );
     (sunFuture.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (sunFuture.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    (sunFuture.spine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (sunFuture.spine.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
 
-    // Animate 18 glowing directional pulses surging forward along the curved Milky Way orbit ahead of the Sun
+    // Animate 18 glowing directional pulses racing ahead of the Sun around Sagittarius A*
     for (let i = 0; i < futurePulses.length; i++) {
       const p = futurePulses[i];
-      p.phase = (p.phase + dt * 0.34 * Math.min(2.2, 0.8 + simSpeed * 0.16)) % 1;
-      const aheadArc = currentArcLen + 10 + p.phase * Math.max(20, futureArcSpan - 12);
+      p.phase = (p.phase + dt * 0.42 * Math.min(2.4, 0.85 + simSpeed * 0.14)) % 1;
+      const aheadArc = currentArcLen + 11 + p.phase * Math.max(20, futureArcSpan - 12);
       computePointAtArc(aheadArc, p.mesh.position);
-      computePointAtArc(aheadArc + 2.5, _pulseNext);
+      computePointAtArc(aheadArc + 2.8, _pulseNext);
       _pulseDir.subVectors(_pulseNext, p.mesh.position);
       if (_pulseDir.lengthSq() > 1e-6) {
         _pulseDir.normalize();
         p.mesh.quaternion.setFromUnitVectors(_upAxis, _pulseDir);
       }
       const env = Math.sin(p.phase * Math.PI);
-      p.mat.opacity = currentBloom * env * 0.94;
-      p.mesh.scale.setScalar(0.76 + env * 0.62);
+      p.mat.opacity = currentBloom * env * 0.96;
+      p.mesh.scale.setScalar(0.84 + env * 0.68);
     }
 
-    // 3. Update ALL 11 planetary + Moon + Titan 3D helical ribbons LOCKED IN GALACTIC WORLD SPACE!
+    // 3. Update ALL 11 planetary + Moon + Titan dual-layer helical trails LOCKED IN GALACTIC SPACE!
     const availableSimHistory = Math.max(0.05, simTime - startSimTime);
     for (let rIdx = 0; rIdx < ribbons.length; rIdx++) {
       const r = ribbons[rIdx];
@@ -3227,15 +3568,19 @@ export function createSolarHelicalMotionGroup(
         pts,
         r.positions,
         r.colors,
-        r.baseHalfWidth * Math.max(0.32, currentBloom),
+        r.spinePositions,
+        r.spineColors,
+        r.baseHalfWidth * Math.max(0.45, currentBloom),
         r.headColor,
         r.midColor,
         r.tailColor,
-        0.58,
-        1.45,
+        0.44,
+        1.5,
       );
       (r.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       (r.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      (r.spine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (r.spine.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
     }
   };
 
@@ -3247,6 +3592,8 @@ export function createSolarHelicalMotionGroup(
     getSunWorldPos: (out) => out.copy(currentSunPos),
     getSunTangent: (out) => out.copy(currentSunTangent),
     getGalacticNormal: (out) => out.copy(currentGalacticNormal),
+    getGalacticCorePos: (out) => out.copy(coreCenter),
+    getGalacticAxis: (out) => out.copy(B0),
     getCurrentArc: () => currentArcLen,
     getPointAtArc: computePointAtArc,
     getTangentAtArc: computeTangentAtArc,
@@ -3254,6 +3601,7 @@ export function createSolarHelicalMotionGroup(
     getBloom: () => currentBloom,
   };
 }
+
 
 
 

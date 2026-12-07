@@ -130,6 +130,9 @@ const _scratchAnchorPt = new THREE.Vector3();
 const _scratchAnchorTan = new THREE.Vector3();
 const _scratchAnchorNorm = new THREE.Vector3();
 const _scratchAnchorBinorm = new THREE.Vector3();
+const _scratchCorePos = new THREE.Vector3();
+const _scratchGalAxis = new THREE.Vector3();
+const _scratchCurvePt = new THREE.Vector3();
 const _scratchColor = new THREE.Color();
 const _scratchDummy = new THREE.Object3D();
 
@@ -287,7 +290,7 @@ export class SolarSystemScene {
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
     this.controls.minDistance = 0.9;
-    this.controls.maxDistance = 760;
+    this.controls.maxDistance = 1200;
     this.controls.rotateSpeed = 0.7;
     this.controls.zoomSpeed = 0.9;
 
@@ -1945,10 +1948,10 @@ export class SolarSystemScene {
     const lambda = getCameraDampingLambda(this.cameraPace);
     const alpha = 1 - Math.exp(-lambda * dt);
 
-    // Bespoke 6-stage fixed-space flyby & tracking camera director for "How the Solar System Actually Moves"
-    // Key cinematography rule: NEVER lock camera 1:1 onto the Sun — use fixed galactic tripods,
-    // head-on intercept flybys, differential-speed chases, and warp overtakes so the Sun
-    // physically rockets across the screen!
+    // Bespoke 6-stage Sagittarius A* & fixed-space flyby camera director for
+    // "How the Solar System Actually Moves":
+    // Frames BOTH the swirling Sagittarius A* supermassive black hole AND the blazing
+    // fast-revolving Sun carrying all 8 full-detail planets & razor-sharp glowing corkscrews!
     if (this.helicalController && this.helicalCameraPreset) {
       if (!this.paused) {
         this.helicalShotElapsed += dt;
@@ -1958,52 +1961,53 @@ export class SolarSystemScene {
       const sunTan = this.helicalController.getSunTangent(_scratchSunTan);
       const galNorm = this.helicalController.getGalacticNormal(_scratchGalNorm);
       const galBinorm = _scratchGalBinorm.crossVectors(sunTan, galNorm).normalize();
+      const corePos = this.helicalController.getGalacticCorePos(_scratchCorePos);
+      const galAxis = this.helicalController.getGalacticAxis(_scratchGalAxis);
+      const currentArc = this.helicalController.getCurrentArc();
 
       let dampRate = 4.5;
 
       if (this.helicalCameraPreset === 'watch-launch') {
-        // FIXED GALACTIC TRIPOD: Camera stays anchored in space beside the launch corridor!
-        // The Sun starts in the lower-left and rockets across the entire frame to the upper-right,
-        // punching through glowing galactic gate rings and pulling all 8 planets into neon spirals!
-        const midArc = this.helicalShotStartArc + 66;
-        this.helicalController.getPointAtArc(midArc, _scratchAnchorPt);
+        // FIXED SAGITTARIUS A* + LAUNCH OBSERVATORY: Smoothly pulls out from Shot 1 into a
+        // steady high-angle galactic observatory framing BOTH Sagittarius A*'s swirling black
+        // hole AND the entire Solar System whipping VERY FAST ~81° around it with blazing neon coils!
+        const midArc = this.helicalShotStartArc + 120;
         this.helicalController.getTangentAtArc(midArc, _scratchAnchorTan);
         this.helicalController.getNormalAtArc(midArc, _scratchAnchorNorm);
-        _scratchAnchorBinorm.crossVectors(_scratchAnchorTan, _scratchAnchorNorm).normalize();
 
         _scratchDesiredCam
-          .copy(_scratchAnchorPt)
-          .addScaledVector(_scratchAnchorNorm, -(144 + t * 1.6))
-          .addScaledVector(_scratchAnchorBinorm, 48 + t * 1.4)
-          .addScaledVector(_scratchAnchorTan, -8);
+          .copy(corePos)
+          .addScaledVector(_scratchAnchorNorm, -(272 + t * 4.2))
+          .addScaledVector(galAxis, 210 + t * 4.8)
+          .addScaledVector(_scratchAnchorTan, -42);
 
-        // Mostly stationary look target with a subtle 16% follow pan so Sun visibly crosses the whole screen
-        _scratchDelta.subVectors(sunPos, _scratchAnchorPt);
-        _scratchDesiredLook.copy(_scratchAnchorPt).addScaledVector(_scratchDelta, 0.16);
+        // Keep Sagittarius A* anchored while softly panning with the fast-orbiting Solar System
+        _scratchDesiredLook.copy(corePos).lerp(sunPos, 0.46);
         dampRate = 2.6;
       } else if (this.helicalCameraPreset === 'bowshock-lead') {
-        // STATIONARY HEAD-ON INTERCEPT FLYBY: Camera sits FIXED 66 units ahead of the Sun on the
-        // curved Milky Way highway. The blazing Sun charges straight toward the lens, roars HUGE
-        // right past the camera with its glowing bow shock, followed by all 8 spiraling planets!
-        const interceptArc = this.helicalShotStartArc + 66;
+        // STATIONARY HEAD-ON INTERCEPT WITH SAGITTARIUS A* IN BACKDROP: Camera sits FIXED ahead
+        // on the curved orbit. The blazing Sun charges straight toward the lens with Sagittarius A*
+        // glowing behind it, then roars HUGE past the camera followed by all 8 blazing spirals!
+        const interceptArc = this.helicalShotStartArc + 102;
         this.helicalController.getPointAtArc(interceptArc, _scratchAnchorPt);
         this.helicalController.getTangentAtArc(interceptArc, _scratchAnchorTan);
         this.helicalController.getNormalAtArc(interceptArc, _scratchAnchorNorm);
-        _scratchAnchorBinorm.crossVectors(_scratchAnchorTan, _scratchAnchorNorm).normalize();
 
         _scratchDesiredCam
           .copy(_scratchAnchorPt)
-          .addScaledVector(_scratchAnchorTan, 18)
-          .addScaledVector(_scratchAnchorNorm, -(28 + t * 1.8))
-          .addScaledVector(_scratchAnchorBinorm, 15 + t * 0.6);
+          .addScaledVector(_scratchAnchorTan, 24)
+          .addScaledVector(_scratchAnchorNorm, -(34 + t * 1.6))
+          .addScaledVector(galAxis, 20 + t * 0.7);
 
-        // Smooth tripod pan tracking the Sun as it charges toward, passes, and rockets behind us
-        _scratchDesiredLook.copy(_scratchAnchorPt).lerp(sunPos, 0.62);
-        dampRate = 5.0;
+        _scratchDesiredLook
+          .copy(_scratchAnchorPt)
+          .lerp(sunPos, 0.64)
+          .lerp(corePos, 0.14);
+        dampRate = 5.2;
       } else if (this.helicalCameraPreset === 'earth-moon-track') {
-        // EXHILARATING EARTH & MOON DOUBLE-HELIX CHASE: Close dynamic pursuit behind full-detail
-        // Earth & Moon while Earth chases the blazing moving Sun framed ahead through rushing
-        // 3D star-streaks and galactic milepost rings!
+        // EARTH & MOON DOUBLE-HELIX CHASE: Dynamic close pursuit behind full-detail Earth & Moon
+        // racing along their ultra-bright cyan/silver spirals chasing the moving Sun, with
+        // Sagittarius A* gleaming in the galactic backdrop!
         const earth = this.bodies.get('earth');
         const targetPos = earth ? earth.worldPos : sunPos;
         _scratchRadial.subVectors(targetPos, sunPos);
@@ -2013,26 +2017,24 @@ export class SolarSystemScene {
           _scratchRadial.normalize();
         }
         _scratchSide.crossVectors(sunTan, _scratchRadial).normalize();
-        const sweep = t * 0.36;
+        const sweep = t * 0.38;
         _scratchDesiredCam
           .copy(targetPos)
-          .addScaledVector(_scratchRadial, 10.6 + Math.sin(sweep) * 1.8)
-          .addScaledVector(_scratchSide, 9.8 * Math.cos(sweep * 0.8))
-          .addScaledVector(sunTan, -(11.5 - t * 0.45))
-          .addScaledVector(galBinorm, 3.2);
-        _scratchDesiredLook.copy(targetPos).lerp(sunPos, 0.32).addScaledVector(sunTan, 4.0);
+          .addScaledVector(_scratchRadial, 11.4 + Math.sin(sweep) * 2.0)
+          .addScaledVector(_scratchSide, 10.2 * Math.cos(sweep * 0.8))
+          .addScaledVector(sunTan, -(13.5 - t * 0.45))
+          .addScaledVector(galBinorm, 4.2);
+        _scratchDesiredLook.copy(targetPos).lerp(sunPos, 0.34).addScaledVector(sunTan, 4.5);
         dampRate = 6.5;
       } else if (this.helicalCameraPreset === 'saturn-jupiter-flyby') {
-        // DIFFERENTIAL-SPEED OUTER GIANT PASS-BY (30% speed): Camera starts ahead of Saturn and
-        // glides at only 30% of Saturn's velocity so full-detail Saturn, its crystalline rings, and
-        // Titan's golden sub-helix sweep majestically right past the lens while the Sun surges ahead!
+        // DIFFERENTIAL-SPEED OUTER GIANT PASS-BY: Camera glides at ~30% of Saturn's speed so
+        // full-detail Saturn (ice rings + Titan sub-helix) and Jupiter sweep across the lens on
+        // gigantic glowing golden coils whipping around Sagittarius A*!
         const saturn = this.bodies.get('saturn');
         const saturnPos = saturn ? saturn.worldPos : sunPos;
-        const midArc = this.helicalShotStartArc + 54;
-        this.helicalController.getPointAtArc(midArc, _scratchAnchorPt);
+        const midArc = this.helicalShotStartArc + 96;
         this.helicalController.getTangentAtArc(midArc, _scratchAnchorTan);
         this.helicalController.getNormalAtArc(midArc, _scratchAnchorNorm);
-        _scratchAnchorBinorm.crossVectors(_scratchAnchorTan, _scratchAnchorNorm).normalize();
 
         _scratchRadial.subVectors(saturnPos, sunPos);
         if (_scratchRadial.lengthSq() < 0.01) {
@@ -2043,49 +2045,45 @@ export class SolarSystemScene {
         _scratchDelta.subVectors(saturnPos, this.helicalTargetStartPos);
         _scratchDesiredCam
           .copy(this.helicalTargetStartPos)
-          .addScaledVector(_scratchDelta, 0.34)
-          .addScaledVector(_scratchAnchorTan, 48)
-          .addScaledVector(_scratchRadial, 22)
-          .addScaledVector(_scratchAnchorBinorm, 14);
-        _scratchDesiredLook.copy(saturnPos).lerp(sunPos, 0.26);
+          .addScaledVector(_scratchDelta, 0.32)
+          .addScaledVector(_scratchAnchorTan, 58)
+          .addScaledVector(_scratchRadial, 24)
+          .addScaledVector(galAxis, 22);
+        _scratchDesiredLook.copy(saturnPos).lerp(sunPos, 0.28).lerp(corePos, 0.08);
         dampRate = 4.8;
       } else if (this.helicalCameraPreset === 'vortex-tunnel') {
-        // WARP-SPEED OVERTAKE SURGE THROUGH THE SPIRAL VORTEX: Camera accelerates from -215
-        // behind the Sun all the way to -46 right behind the blazing Sun (~1.8x Sun speed),
-        // racing past Neptune, Uranus, Saturn, Jupiter, Mars, Earth, Venus, and Mercury!
+        // CURVED WARP-SPEED OVERTAKE RIGHT DOWN THE GLOWING CORKSCREW TUNNEL:
+        // Follows the actual curved orbit behind the Sun (from -205 to -48 arc units behind!)
+        // so we fly dead-center through all 11 blazing neon spirals curving around Sagittarius A*!
         const p = Math.min(1, t / 8.5);
         const ease = p * p * (3 - 2 * p);
-        const trailDist = 212 - 166 * ease;
+        const trailArc = 205 - 157 * ease;
+        const camArc = Math.max(0, currentArc - trailArc);
+        this.helicalController.getPointAtArc(camArc, _scratchCurvePt);
+        this.helicalController.getNormalAtArc(camArc, _scratchAnchorNorm);
+
         _scratchDesiredCam
-          .copy(sunPos)
-          .addScaledVector(sunTan, -trailDist)
-          .addScaledVector(galNorm, 24 * Math.sin(t * 0.48))
-          .addScaledVector(galBinorm, 26 * Math.cos(t * 0.38));
-        _scratchDesiredLook.copy(sunPos).addScaledVector(sunTan, 24);
-        dampRate = 5.4;
+          .copy(_scratchCurvePt)
+          .addScaledVector(_scratchAnchorNorm, -26 + 22 * Math.sin(t * 0.52))
+          .addScaledVector(galAxis, 24 + 20 * Math.cos(t * 0.42));
+        _scratchDesiredLook.copy(sunPos).addScaledVector(sunTan, 18);
+        dampRate = 5.8;
       } else {
-        // 'galactic-pullback': STATIONARY GALACTIC OBSERVATORY — Camera stays anchored high above
-        // the outer Milky Way rim (gently pulling out without following the Sun!) so you literally
-        // WATCH the blazing Sun & all 8 spiraling planets sweep along a huge CURVED GOLDEN ARC
-        // revolving around the glowing Milky Way Galactic Core!
-        const midArc = this.helicalShotStartArc + 70;
-        this.helicalController.getPointAtArc(midArc, _scratchAnchorPt);
-        this.helicalController.getTangentAtArc(midArc, _scratchAnchorTan);
+        // 'galactic-pullback': GRAND STATIONARY SAGITTARIUS A* OVERHEAD OBSERVATORY —
+        // Hovers steady high above Sagittarius A*'s north pole while the blazing Sun & ENTIRE
+        // Solar System whip ~100° VERY FAST around the supermassive black hole & 4-arm Milky Way
+        // spiral galaxy trailing a huge luminous neon helical ring!
+        const midArc = this.helicalShotStartArc + 145;
         this.helicalController.getNormalAtArc(midArc, _scratchAnchorNorm);
-        _scratchAnchorBinorm.crossVectors(_scratchAnchorTan, _scratchAnchorNorm).normalize();
 
         const p = Math.min(1, t / 9.0);
         const s = p * p * (3 - 2 * p);
         _scratchDesiredCam
-          .copy(_scratchAnchorPt)
-          .addScaledVector(_scratchAnchorNorm, -(235 + 65 * s))
-          .addScaledVector(_scratchAnchorBinorm, 155 + 45 * s)
-          .addScaledVector(_scratchAnchorTan, -35);
+          .copy(corePos)
+          .addScaledVector(galAxis, 405 + 75 * s)
+          .addScaledVector(_scratchAnchorNorm, -(160 + 28 * s));
 
-        _scratchDesiredLook
-          .copy(_scratchAnchorPt)
-          .addScaledVector(_scratchAnchorTan, -32)
-          .addScaledVector(_scratchAnchorNorm, 58);
+        _scratchDesiredLook.copy(corePos).lerp(sunPos, 0.14);
         dampRate = 3.2;
       }
 
@@ -2106,11 +2104,13 @@ export class SolarSystemScene {
       const baseFov =
         this.helicalCameraPreset === 'vortex-tunnel'
           ? 56
-          : this.helicalCameraPreset === 'bowshock-lead'
-            ? 50
+          : this.helicalCameraPreset === 'watch-launch'
+            ? 52
             : this.helicalCameraPreset === 'galactic-pullback'
-              ? 48
-              : 46;
+              ? 52
+              : this.helicalCameraPreset === 'bowshock-lead'
+                ? 50
+                : 46;
       const portraitFovBoost =
         this.camera.aspect < 1 ? Math.min(20, (1 - this.camera.aspect) * 32) : 0;
       const desiredFov = baseFov + portraitFovBoost;
